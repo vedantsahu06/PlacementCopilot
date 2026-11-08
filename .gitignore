@@ -1,16 +1,22 @@
 # Dependencies
 
+node_modules/
+web/node_modules/
 backend/node_modules/
-ai-agent/node_modules/
+ai_agent/node_modules/
 
-# Environment Variables
+# Environment variables
 
+.env
+.env.*
+!.env.example
 backend/.env
-ai-agent/.env
+ai_agent/.env
 
 # Uploads
 
 backend/uploads/
+uploads/
 
 # Logs
 
@@ -19,7 +25,7 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# OS Files
+# OS files
 
 .DS_Store
 Thumbs.db
@@ -29,33 +35,40 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Build Files
+# Build output
 
 dist/
 build/
+web/dist/
+web/.vite/
+*.tsbuildinfo
 
-# Coverage
+# Coverage and caches
 
 coverage/
+htmlcov/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.uv/
 
-# Temporary Files
+# Temporary files
 
 tmp/
 temp/
 
 # Python
 
-**pycache**/
-*.pyc
+__pycache__/
+*.py[cod]
 .venv/
 venv/
 
-# ChromaDB / Vector DB
+# ChromaDB / local vector data
 
 chroma/
 chromadb/
 
-# Misc
+# Docker
 
-.env
-.env.local
+.docker/

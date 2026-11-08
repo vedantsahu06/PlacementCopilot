@@ -1,0 +1,1 @@
+"""Placement Copilot application package."""

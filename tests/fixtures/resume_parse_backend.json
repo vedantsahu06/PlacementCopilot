@@ -1,0 +1,137 @@
+{
+  "resume_id": "resume_fixture_001",
+  "filename": "arjun_mehta_resume.pdf",
+  "file_type": "pdf",
+  "text_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "page_count": 1,
+  "contact": {
+    "name": "Arjun Mehta",
+    "email": "arjun.mehta@example.com",
+    "phone": "+91 98765 43210",
+    "location": "Bengaluru, India",
+    "links": [
+      {
+        "label": "GitHub",
+        "url": "https://github.com/arjunmehta"
+      }
+    ]
+  },
+  "summary": "Backend-focused software engineer with internship experience building Python APIs.",
+  "education": [
+    {
+      "institution": "Vellore Institute of Technology",
+      "degree": "B.Tech",
+      "field_of_study": "Computer Science",
+      "location": "Vellore, India",
+      "dates": {
+        "raw": "2022 - 2026",
+        "start": "2022",
+        "end": "2026",
+        "is_current": false
+      },
+      "gpa": "8.7/10",
+      "confidence": 0.95
+    }
+  ],
+  "experience": [
+    {
+      "company": "Acme Cloud",
+      "title": "Backend Engineering Intern",
+      "employment_type": "internship",
+      "location": "Remote",
+      "work_mode": "remote",
+      "dates": {
+        "raw": "May 2025 - Aug 2025",
+        "start": "2025-05",
+        "end": "2025-08",
+        "is_current": false
+      },
+      "bullets": [
+        {
+          "text": "Built 12 FastAPI endpoints for a billing service used by 4 internal teams.",
+          "has_metric": true,
+          "has_action_verb": true,
+          "word_count": 12
+        },
+        {
+          "text": "Reduced p95 latency by 35% by adding Redis caching and query indexes.",
+          "has_metric": true,
+          "has_action_verb": true,
+          "word_count": 12
+        }
+      ],
+      "skills": [
+        "python",
+        "fastapi",
+        "redis",
+        "postgresql"
+      ],
+      "confidence": 0.92
+    }
+  ],
+  "projects": [
+    {
+      "name": "Placement Copilot",
+      "description": "Resume and job-description analysis platform.",
+      "dates": {
+        "raw": null,
+        "start": null,
+        "end": null,
+        "is_current": false
+      },
+      "bullets": [
+        {
+          "text": "Built a deterministic ATS scorer with weighted components and regression tests.",
+          "has_metric": false,
+          "has_action_verb": true,
+          "word_count": 11
+        }
+      ],
+      "skills": [
+        "fastapi",
+        "langgraph",
+        "mongodb",
+        "chromadb"
+      ],
+      "links": [
+        {
+          "label": "GitHub",
+          "url": "https://github.com/arjunmehta/placement-copilot"
+        }
+      ],
+      "confidence": 0.9
+    }
+  ],
+  "certifications": [],
+  "skills": [
+    {
+      "raw": "Python",
+      "skill_id": "python",
+      "name": "Python",
+      "category": "language",
+      "confidence": 1.0,
+      "start": 812,
+      "end": 818,
+      "source_section": "skills"
+    },
+    {
+      "raw": "FastAPI",
+      "skill_id": "fastapi",
+      "name": "FastAPI",
+      "category": "framework",
+      "confidence": 1.0,
+      "start": 840,
+      "end": 847,
+      "source_section": "experience"
+    }
+  ],
+  "warnings": [
+    {
+      "code": "MISSING_SECTION:certifications",
+      "message": "No certifications section found."
+    }
+  ],
+  "confidence": 0.86,
+  "needs_review": false,
+  "parser_version": "1.0.0"
+}

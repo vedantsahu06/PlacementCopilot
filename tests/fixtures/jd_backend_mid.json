@@ -1,0 +1,40 @@
+{
+  "id": "jd_backend_mid_001",
+  "source_url": "https://example.com/jobs/backend-engineer",
+  "source_title": "Backend Engineer",
+  "company": "Example Co",
+  "role": "Backend Engineer",
+  "role_family": "backend",
+  "seniority": "mid",
+  "location": "Bengaluru, India",
+  "work_mode": "hybrid",
+  "collected_at": "2026-11-01",
+  "corpus_version": "1.0.0",
+  "raw_text": "We are hiring a backend engineer to build Python services, design PostgreSQL schemas, and operate workloads on AWS with Docker and Kubernetes.",
+  "requirements": {
+    "required_skills": [
+      "python",
+      "fastapi",
+      "postgresql",
+      "docker",
+      "aws"
+    ],
+    "preferred_skills": [
+      "kubernetes",
+      "redis",
+      "ci_cd"
+    ],
+    "min_years_experience": 2,
+    "education_level": "bachelor",
+    "responsibilities": [
+      "Build and operate backend services",
+      "Design reliable data models"
+    ],
+    "qualifications": [
+      "2+ years of backend experience",
+      "Strong Python fundamentals"
+    ]
+  },
+  "notes": "Representative mid-level backend role.",
+  "verified": true
+}

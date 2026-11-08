@@ -1,0 +1,101 @@
+{
+  "report_id": "ats_fixture_001",
+  "resume_id": "resume_fixture_001",
+  "target_role_family": "backend",
+  "target_jd_ids": [
+    "jd_backend_mid_001"
+  ],
+  "weights": {
+    "parsing": 20,
+    "section_structure": 15,
+    "contact_info": 5,
+    "keyword_coverage": 30,
+    "keyword_relevance": 10,
+    "formatting_length": 10,
+    "bullet_quality": 10
+  },
+  "components": [
+    {
+      "component": "parsing",
+      "weight": 20,
+      "score": 90,
+      "weighted_score": 18,
+      "evidence": [
+        "Text layer extracted cleanly",
+        "No scanned-page warnings"
+      ]
+    },
+    {
+      "component": "section_structure",
+      "weight": 15,
+      "score": 87,
+      "weighted_score": 13.05,
+      "evidence": [
+        "Experience and projects sections found",
+        "Certifications section missing"
+      ]
+    },
+    {
+      "component": "contact_info",
+      "weight": 5,
+      "score": 100,
+      "weighted_score": 5,
+      "evidence": [
+        "Name, email, phone, and location found"
+      ]
+    },
+    {
+      "component": "keyword_coverage",
+      "weight": 30,
+      "score": 72,
+      "weighted_score": 21.6,
+      "evidence": [
+        "5 of 8 target skills found"
+      ]
+    },
+    {
+      "component": "keyword_relevance",
+      "weight": 10,
+      "score": 80,
+      "weighted_score": 8,
+      "evidence": [
+        "Core skills appear in experience bullets"
+      ]
+    },
+    {
+      "component": "formatting_length",
+      "weight": 10,
+      "score": 85,
+      "weighted_score": 8.5,
+      "evidence": [
+        "One page",
+        "Readable section order"
+      ]
+    },
+    {
+      "component": "bullet_quality",
+      "weight": 10,
+      "score": 70,
+      "weighted_score": 7,
+      "evidence": [
+        "Most bullets start with action verbs",
+        "Some bullets lack measurable outcomes"
+      ]
+    }
+  ],
+  "total_score": 81.15,
+  "keyword_matches": [
+    "python",
+    "fastapi",
+    "postgresql",
+    "docker",
+    "aws"
+  ],
+  "missing_keywords": [
+    "kubernetes",
+    "redis",
+    "ci_cd"
+  ],
+  "warnings": [],
+  "scoring_version": "1.0.0"
+}

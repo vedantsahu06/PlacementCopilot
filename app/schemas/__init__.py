@@ -1,0 +1,68 @@
+"""Canonical Pydantic contracts shared by API, services, and storage."""
+
+from app.schemas.ats import ATSComponent, ATSComponentScore, ATSReport, ATSWeights
+from app.schemas.common import (
+    ROLE_FAMILIES,
+    Confidence,
+    EmploymentType,
+    FileType,
+    RoleFamily,
+    Score,
+    Seniority,
+    WarningCode,
+    WorkMode,
+    missing_section_code,
+)
+from app.schemas.jd import CorpusManifest, JDRequirements, JobDescription
+from app.schemas.resume import (
+    CertificationEntry,
+    ContactInfo,
+    DateRange,
+    EducationEntry,
+    ExperienceEntry,
+    ExtractedResume,
+    Link,
+    ParseWarning,
+    ProjectEntry,
+    ResumeBullet,
+    ResumeParse,
+    ResumeUpload,
+    SkillMention,
+)
+from app.schemas.taxonomy import SkillCategory, SkillDefinition, TaxonomyDocument
+
+__all__ = [
+    "ROLE_FAMILIES",
+    "ATSComponent",
+    "ATSComponentScore",
+    "ATSReport",
+    "ATSWeights",
+    "CertificationEntry",
+    "Confidence",
+    "ContactInfo",
+    "CorpusManifest",
+    "DateRange",
+    "EducationEntry",
+    "EmploymentType",
+    "ExperienceEntry",
+    "ExtractedResume",
+    "FileType",
+    "JDRequirements",
+    "JobDescription",
+    "Link",
+    "ParseWarning",
+    "ProjectEntry",
+    "ResumeBullet",
+    "ResumeParse",
+    "ResumeUpload",
+    "RoleFamily",
+    "Score",
+    "Seniority",
+    "SkillCategory",
+    "SkillDefinition",
+    "SkillMention",
+    "TaxonomyDocument",
+    "WarningCode",
+    "WorkMode",
+    "missing_section_code",
+]

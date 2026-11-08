@@ -1,0 +1,36 @@
+ARJUN MEHTA
+Bengaluru, India | arjun.mehta@example.com | +91 98765 43210
+github.com/arjunmehta | linkedin.com/in/arjunmehta
+
+SUMMARY
+Backend-focused software engineer with internship experience building Python APIs and
+data pipelines. Comfortable with FastAPI, PostgreSQL, Docker, and AWS.
+
+EDUCATION
+B.Tech in Computer Science, Vellore Institute of Technology, 2022 - 2026
+CGPA: 8.7/10
+
+EXPERIENCE
+Backend Engineering Intern, Acme Cloud, Remote, May 2025 - Aug 2025
+- Built 12 FastAPI endpoints for a billing service used by 4 internal teams.
+- Reduced p95 latency by 35% by adding Redis caching and query indexes.
+- Wrote pytest coverage for critical payment flows, raising coverage from 61% to 84%.
+
+Freelance Web Developer, Self-employed, Bengaluru, Jan 2024 - Apr 2024
+- Delivered a React and Node.js dashboard for a local retailer, cutting manual reporting time by 6 hours per week.
+- Containerized the app with Docker and deployed it to AWS EC2.
+
+PROJECTS
+Placement Copilot, github.com/arjunmehta/placement-copilot
+- Building a resume and job-description analysis platform with FastAPI, LangGraph, MongoDB, and Chroma.
+- Added a deterministic ATS scorer with weighted components and regression tests.
+
+Smart Attendance System, github.com/arjunmehta/smart-attendance
+- Trained a computer vision model with OpenCV and PyTorch, reaching 94% accuracy.
+
+SKILLS
+Languages: Python, JavaScript, TypeScript, SQL, Bash
+Frameworks: FastAPI, Django, React, Node.js, Express.js
+Databases: PostgreSQL, MongoDB, Redis
+Cloud and DevOps: AWS, Docker, Kubernetes, GitHub Actions, CI/CD
+Tools: Git, GitHub, Postman, Jira
