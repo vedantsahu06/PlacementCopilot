@@ -9,9 +9,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api.routes import health
+from app.api.errors import register_error_handlers
+from app.api.routes import health, resumes, roles, scoring
 from app.config import configure_tracing, get_settings
 from app.db.mongo import close_mongo
+from app.services.storage import build_workspace_store
 
 logger = logging.getLogger(__name__)
 
@@ -19,18 +21,22 @@ WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(application: FastAPI):
     settings = get_settings()
     configure_tracing()
+    store = await build_workspace_store(settings)
+    application.state.workspace_store = store
     logger.info(
-        "Starting %s (env=%s, mongo=%s, chroma=%s, gemini=%s)",
+        "Starting %s (env=%s, storage=%s, mongo=%s, chroma=%s, gemini=%s)",
         settings.app_name,
         settings.environment,
+        store.backend,
         settings.has_mongo,
         settings.has_chroma,
         settings.has_gemini,
     )
     yield
+    await store.close()
     await close_mongo()
 
 
@@ -55,6 +61,10 @@ def create_app() -> FastAPI:
     # Render health check stays at /health. The React app uses /api/*.
     application.include_router(health.router, include_in_schema=False)
     application.include_router(health.router, prefix="/api", tags=["system"])
+    application.include_router(resumes.router, prefix="/api")
+    application.include_router(roles.router, prefix="/api")
+    application.include_router(scoring.router, prefix="/api")
+    register_error_handlers(application)
 
     if WEB_DIST.is_dir():
         assets = WEB_DIST / "assets"

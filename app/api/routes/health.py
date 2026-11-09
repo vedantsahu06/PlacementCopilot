@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
 from app.config import get_settings
@@ -21,7 +21,7 @@ async def health() -> dict[str, str]:
 
 
 @router.get("/ready")
-async def ready(deep: bool = Query(default=False)) -> JSONResponse:
+async def ready(request: Request, deep: bool = Query(default=False)) -> JSONResponse:
     """Readiness probe.
 
     Shallow mode reports configuration only. ``?deep=true`` also pings MongoDB,
@@ -36,6 +36,10 @@ async def ready(deep: bool = Query(default=False)) -> JSONResponse:
         "gemini": "configured" if settings.has_gemini else "not_configured",
     }
 
+    store = getattr(request.app.state, "workspace_store", None)
+    storage = getattr(store, "backend", "uninitialized")
+    persistent = bool(getattr(store, "persistent", False))
+
     if deep and settings.has_mongo:
         checks["mongodb"] = "ok" if await ping_mongo() else "error"
 
@@ -48,6 +52,8 @@ async def ready(deep: bool = Query(default=False)) -> JSONResponse:
             "status": status,
             "ready": not failed,
             "checks": checks,
+            "storage": storage,
+            "persistent": persistent,
             "version": "0.1.0",
         },
     )

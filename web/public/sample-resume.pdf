@@ -1,0 +1,75 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+6 0 obj
+<< /Length 2972 >>
+stream
+0.08 0.09 0.1 rg
+BT /F2 20 Tf 54 744.00 Td (ARJUN MEHTA) Tj ET
+BT /F1 9.2 Tf 54 726.00 Td (Bengaluru, India | arjun.mehta@example.com | +91 98765 43210) Tj ET
+BT /F1 9.2 Tf 54 713.50 Td (github.com/arjunmehta | linkedin.com/in/arjunmehta) Tj ET
+BT /F2 10.5 Tf 54 689.00 Td (SUMMARY) Tj ET
+0.75 0.78 0.8 RG 0.5 w 54 683.00 m 558 683.00 l S
+0.08 0.09 0.1 rg
+BT /F1 8.8 Tf 54 670.00 Td (Backend-focused software engineer with internship experience building Python APIs and) Tj ET
+BT /F1 8.8 Tf 54 657.80 Td (data pipelines. Comfortable with FastAPI, PostgreSQL, Docker, and AWS.) Tj ET
+BT /F2 10.5 Tf 54 633.60 Td (EDUCATION) Tj ET
+0.75 0.78 0.8 RG 0.5 w 54 627.60 m 558 627.60 l S
+0.08 0.09 0.1 rg
+BT /F1 8.8 Tf 54 614.60 Td (B.Tech in Computer Science, Vellore Institute of Technology, 2022 - 2026) Tj ET
+BT /F1 8.8 Tf 54 602.40 Td (CGPA: 8.7/10) Tj ET
+BT /F2 10.5 Tf 54 578.20 Td (EXPERIENCE) Tj ET
+0.75 0.78 0.8 RG 0.5 w 54 572.20 m 558 572.20 l S
+0.08 0.09 0.1 rg
+BT /F1 8.8 Tf 54 559.20 Td (Backend Engineering Intern, Acme Cloud, Remote, May 2025 - Aug 2025) Tj ET
+BT /F1 8.8 Tf 54 547.00 Td (- Built 12 FastAPI endpoints for a billing service used by 4 internal teams.) Tj ET
+BT /F1 8.8 Tf 54 534.80 Td (- Reduced p95 latency by 35% by adding Redis caching and query indexes.) Tj ET
+BT /F1 8.8 Tf 54 522.60 Td (- Wrote pytest coverage for critical payment flows, raising coverage from 61% to 84%.) Tj ET
+BT /F1 8.8 Tf 54 505.40 Td (Freelance Web Developer, Self-employed, Bengaluru, Jan 2024 - Apr 2024) Tj ET
+BT /F1 8.8 Tf 54 493.20 Td (- Delivered a React and Node.js dashboard for a local retailer, cutting manual reporting time by 6 hours per week.) Tj ET
+BT /F1 8.8 Tf 54 481.00 Td (- Containerized the app with Docker and deployed it to AWS EC2.) Tj ET
+BT /F2 10.5 Tf 54 456.80 Td (PROJECTS) Tj ET
+0.75 0.78 0.8 RG 0.5 w 54 450.80 m 558 450.80 l S
+0.08 0.09 0.1 rg
+BT /F1 8.8 Tf 54 437.80 Td (Placement Copilot, github.com/arjunmehta/placement-copilot) Tj ET
+BT /F1 8.8 Tf 54 425.60 Td (- Building a resume and job-description analysis platform with FastAPI, LangGraph, MongoDB, and Chroma.) Tj ET
+BT /F1 8.8 Tf 54 413.40 Td (- Added a deterministic ATS scorer with weighted components and regression tests.) Tj ET
+BT /F1 8.8 Tf 54 396.20 Td (Smart Attendance System, github.com/arjunmehta/smart-attendance) Tj ET
+BT /F1 8.8 Tf 54 384.00 Td (- Trained a computer vision model with OpenCV and PyTorch, reaching 94% accuracy.) Tj ET
+BT /F2 10.5 Tf 54 359.80 Td (SKILLS) Tj ET
+0.75 0.78 0.8 RG 0.5 w 54 353.80 m 558 353.80 l S
+0.08 0.09 0.1 rg
+BT /F1 8.8 Tf 54 340.80 Td (Languages: Python, JavaScript, TypeScript, SQL, Bash) Tj ET
+BT /F1 8.8 Tf 54 328.60 Td (Frameworks: FastAPI, Django, React, Node.js, Express.js) Tj ET
+BT /F1 8.8 Tf 54 316.40 Td (Databases: PostgreSQL, MongoDB, Redis) Tj ET
+BT /F1 8.8 Tf 54 304.20 Td (Cloud and DevOps: AWS, Docker, Kubernetes, GitHub Actions, CI/CD) Tj ET
+BT /F1 8.8 Tf 54 292.00 Td (Tools: Git, GitHub, Postman, Jira) Tj ET
+endstream
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000251 00000 n 
+0000000321 00000 n 
+0000000396 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R >>
+startxref
+3420
+%%EOF

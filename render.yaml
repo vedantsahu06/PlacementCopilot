@@ -23,6 +23,8 @@ services:
         sync: false
       - key: MONGODB_DB
         value: placement_copilot
+      - key: STORAGE_MODE
+        value: mongo
       - key: CHROMA_API_KEY
         sync: false
       - key: CHROMA_TENANT

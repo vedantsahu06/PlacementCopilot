@@ -1,6 +1,7 @@
 """Resume parser orchestrator."""
 
 import hashlib
+from dataclasses import dataclass
 
 from app.intelligence.resume.contact import extract_contact
 from app.intelligence.resume.entities import (
@@ -28,20 +29,44 @@ _SEVERE_WARNINGS = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class ResumeParseResult:
+    upload: ResumeUpload
+    text: str
+    parse: ResumeParse
+
+
+def parse_resume_with_text(
+    filename: str,
+    content: bytes,
+    mime_type: str | None = None,
+    max_bytes: int = MAX_RESUME_BYTES,
+) -> ResumeParseResult:
+    """Parse an upload and keep the extracted text for storage/future re-parses."""
+
+    upload = validate_resume_file(filename, content, mime_type=mime_type, max_bytes=max_bytes)
+    extraction = extract_text(upload, content)
+    parse = parse_extracted_text(
+        extraction.text,
+        upload,
+        page_count=extraction.page_count,
+        extraction_warnings=extraction.warnings,
+    )
+    return ResumeParseResult(upload=upload, text=extraction.text, parse=parse)
+
+
 def parse_resume(
     filename: str,
     content: bytes,
     mime_type: str | None = None,
     max_bytes: int = MAX_RESUME_BYTES,
 ) -> ResumeParse:
-    upload = validate_resume_file(filename, content, mime_type=mime_type, max_bytes=max_bytes)
-    extraction = extract_text(upload, content)
-    return parse_extracted_text(
-        extraction.text,
-        upload,
-        page_count=extraction.page_count,
-        extraction_warnings=extraction.warnings,
-    )
+    return parse_resume_with_text(
+        filename,
+        content,
+        mime_type=mime_type,
+        max_bytes=max_bytes,
+    ).parse
 
 
 def parse_extracted_text(

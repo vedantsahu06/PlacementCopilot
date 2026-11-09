@@ -1,5 +1,6 @@
 import os
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -35,6 +36,9 @@ class Settings(BaseSettings):
 
     mongodb_uri: str | None = None
     mongodb_db: str = "placement_copilot"
+    # auto: Mongo when reachable, otherwise an ephemeral in-memory demo store.
+    # mongo: require Mongo. memory: always ephemeral (tests and local demos).
+    storage_mode: Literal["auto", "mongo", "memory"] = "auto"
 
     chroma_api_key: str | None = None
     chroma_tenant: str | None = None

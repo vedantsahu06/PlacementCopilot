@@ -1,8 +1,9 @@
 # Phase 1 Plan — Resume Intelligence, JD Corpus, and Deterministic ATS Scoring
 
-Status: **1A and 1B complete, awaiting review**. Step 1A (schemas + taxonomy) and
-step 1B (deterministic PDF/DOCX resume parser) are implemented. Step 1C and later
-start only after review.
+Status: **1A, 1B, 1C, 1D, and 1E complete, awaiting review**. Schemas and taxonomy,
+the deterministic PDF/DOCX resume parser, the curated JD corpus and ingestion CLI, the
+deterministic ATS/match/insight engines, and the FastAPI + React workspace flow are all
+implemented. Phase 2 starts only after review.
 
 ## 1. Goal
 
@@ -151,8 +152,10 @@ Deterministic dimensions only:
 - Project/domain relevance
 - Seniority alignment
 
-The report separates matched skills, missing skills, strengths, and gaps. Gemini prose is
-additive and never changes the numeric score.
+Fixed match weights: required skills 35, preferred skills 10, experience 20,
+education 10, project relevance 15, seniority 10; total 100. The report separates
+matched skills, missing skills, strengths, and gaps. Gemini prose is additive and never
+changes the numeric score.
 
 ## 9. MongoDB collections
 
@@ -179,7 +182,7 @@ additive and never changes the numeric score.
 
 ## 11. Implementation steps
 
-### 1A — Contracts and taxonomy (current)
+### 1A — Contracts and taxonomy
 
 - Pydantic schemas for resume, JD, taxonomy, ATS, and match reports.
 - Curated `skills.json` with 200–250 skills.
@@ -199,6 +202,10 @@ additive and never changes the numeric score.
 - Curate 96 real public JDs with the required seniority mix.
 - Validate corpus JSON against schemas.
 - Repository and ingestion script; MongoDB/Chroma writes remain blocked until Atlas is live.
+- Source snapshot: Himalayas public jobs API, collected `2026-11-09`, corpus `1.0.0`.
+- Deterministic extraction of excerpts, taxonomy skills, minimum years, and education.
+- Full-corpus validator and a dry-run ingestion CLI that requires no MongoDB.
+- Raw async PyMongo repository for `jd_corpus`; live `--apply` is deferred until Atlas works.
 
 ### 1D — ATS and match engines
 
@@ -253,4 +260,83 @@ Date: 2026-11-09
 - No MongoDB, Gemini, or Chroma calls are required for 1B.
 - Known limitation: layout-heavy or image-only resumes can require manual correction,
   which is the intended low-confidence flow.
+
+## 15. Step 1C verification record
+
+Date: 2026-11-09
+
+- Corpus: `data/jds/corpus-v1.jsonl`, 96 entries, 12 families × 8 entries.
+- Seniority mix: 24 junior, 48 mid, 24 senior; every family has exactly 2/4/2.
+- Source: public Himalayas listings, all remote, collected `2026-11-09`, version `1.0.0`.
+- Every entry has a unique ID, source URL, and company-role-location combination.
+- `raw_text` stores a 148–604 character public excerpt; full posting text is not committed.
+- Extracted requirements contain 3–39 taxonomy skill IDs per entry; no entry is empty.
+- Extraction fixes verified: “children aged 8–16 years” no longer becomes 16 years, and
+  Stripe’s “2–12+ years” range resolves to a minimum of 2 years.
+- `uv run python -m scripts.ingest_jds --dry-run` validates all 96 entries and needs no Mongo.
+- Repository tests use a fake async collection; no live Atlas write was attempted.
+- 150 tests pass (`uv run pytest -q`).
+- `ruff check`, `ruff format --check`, and `mypy app` pass.
+- Known block: the configured Atlas host is dead, so `--apply`, repository integration,
+  Mongo checkpoint/store smoke tests, GridFS, and Chroma indexing remain deferred.
+
+## 16. Step 1D verification record
+
+Date: 2026-11-09
+
+- Seven deterministic ATS components implemented with the fixed 20/15/5/30/10/10/10 weights.
+- Six deterministic match dimensions implemented with fixed 35/10/20/10/15/10 weights.
+- Match reports include matched and missing skills, strengths, gaps, evidence, and the
+  estimated resume experience in years.
+- Role insights aggregate the 96-entry corpus per role family: seniority mix, top required
+  and preferred skills, education levels, experience buckets, locations, and work modes.
+- No LLM participates in ATS, match, or role-insight numbers.
+- Fixed-fixture regression tests lock the backend ATS total at **84.65** and the backend
+  mid-level match total at **45.73**.
+- Every role family is checked to produce complete aggregates whose counts sum to 8.
+- 176 tests pass (`uv run pytest -q`).
+- `ruff check app scripts tests`, `ruff format --check app scripts tests`, and `mypy app` pass.
+- Live MongoDB verification is still blocked by the dead Atlas host and is not required by 1D.
+
+## 17. Step 1E verification record
+
+Date: 2026-11-09
+
+- Workspace API implemented:
+  - `POST /api/resumes` validates, parses, stores metadata + extracted text, and returns
+    a `ResumeBundle` with parse v1.
+  - `GET /api/resumes/{id}` returns the resume and latest parse version.
+  - `PATCH /api/resumes/{id}` applies manual corrections as a new parse version.
+  - `GET /api/roles` lists the 12 role families with corpus counts.
+  - `GET /api/roles/{family}/jobs` lists corpus jobs with an optional seniority filter.
+  - `GET /api/roles/{family}/insights` returns deterministic aggregates.
+  - `POST /api/ats/score` scores a stored resume against a role/JD set.
+  - `POST /api/match` scores a stored resume against one corpus job.
+- Storage boundary: `STORAGE_MODE=auto|mongo|memory`. `auto` prefers Mongo and falls back
+  to an ephemeral memory store; production `render.yaml` pins `STORAGE_MODE=mongo` so
+  startup fails instead of silently losing data.
+- Repository persistence: `resumes`, `resume_parses` (versioned), `ats_reports` (IDs
+  prefixed `ats_`), and `match_reports` (IDs prefixed `match_`). Raw file bytes are never
+  stored.
+- Corrections merge contact fields individually, replace supplied lists and skills,
+  validate every skill ID against the taxonomy, and mark the parse reviewed.
+- Runtime role/job/insight reads come from the committed corpus through
+  `app/services/catalog.py`, so the demo does not depend on Mongo ingestion.
+- `/api/ready` reports `storage` and `persistent`; the UI exposes the same truth.
+- React five-step flow implemented: upload, parse review/corrections, ATS report, role
+  insights/jobs, and match report. The current resume ID is restored from
+  `localStorage` through a React Query fetch.
+- `web/public/sample-resume.pdf` parses as Arjun Mehta with 2 experience entries,
+  2 projects, 29 skills, confidence 0.95, and no warnings.
+- Browser end-to-end run on `http://127.0.0.1:8000` with memory storage:
+  upload -> parse review -> corrections saved as parse v2 -> ATS **72.8** ->
+  8 backend jobs -> match **51.7** for a ClanX junior role.
+- 194 tests pass (`uv run pytest -q`).
+- `ruff check app scripts tests`, `ruff format --check app scripts tests`, and `mypy app` pass.
+- `npm run lint` passes with two pre-existing shadcn fast-refresh warnings.
+- `npm run build` passes (`tsc -b && vite build`).
+- Known block: the configured Atlas host is dead and the root `.env` has no replacement.
+  Live Mongo upload/correction/report persistence, `scripts/smoke_mongo.py`,
+  `scripts/smoke_checkpoint.py`, `scripts/ingest_jds.py --apply`, GridFS, and Chroma
+  indexing remain unverified. The memory fallback keeps the demo usable for review.
 

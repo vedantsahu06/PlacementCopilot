@@ -57,6 +57,10 @@ htmlcov/
 tmp/
 temp/
 
+# Local phase write-ups
+
+docs/phases/
+
 # Python
 
 __pycache__/

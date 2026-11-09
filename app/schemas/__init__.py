@@ -1,5 +1,14 @@
 """Canonical Pydantic contracts shared by API, services, and storage."""
 
+from app.schemas.api import (
+    ATSScoreRequest,
+    JobSummary,
+    MatchRequest,
+    ResumeBundle,
+    ResumeCorrections,
+    ResumeRecord,
+    RoleSummary,
+)
 from app.schemas.ats import ATSComponent, ATSComponentScore, ATSReport, ATSWeights
 from app.schemas.common import (
     ROLE_FAMILIES,
@@ -13,7 +22,14 @@ from app.schemas.common import (
     WorkMode,
     missing_section_code,
 )
+from app.schemas.insights import RoleInsights, SkillDemand
 from app.schemas.jd import CorpusManifest, JDRequirements, JobDescription
+from app.schemas.match import (
+    MatchComponentScore,
+    MatchDimension,
+    MatchReport,
+    MatchWeights,
+)
 from app.schemas.resume import (
     CertificationEntry,
     ContactInfo,
@@ -33,6 +49,7 @@ from app.schemas.taxonomy import SkillCategory, SkillDefinition, TaxonomyDocumen
 
 __all__ = [
     "ROLE_FAMILIES",
+    "ATSScoreRequest",
     "ATSComponent",
     "ATSComponentScore",
     "ATSReport",
@@ -49,17 +66,29 @@ __all__ = [
     "FileType",
     "JDRequirements",
     "JobDescription",
+    "JobSummary",
     "Link",
+    "MatchComponentScore",
+    "MatchDimension",
+    "MatchReport",
+    "MatchRequest",
+    "MatchWeights",
     "ParseWarning",
     "ProjectEntry",
     "ResumeBullet",
+    "ResumeBundle",
+    "ResumeCorrections",
     "ResumeParse",
+    "ResumeRecord",
     "ResumeUpload",
     "RoleFamily",
+    "RoleInsights",
+    "RoleSummary",
     "Score",
     "Seniority",
     "SkillCategory",
     "SkillDefinition",
+    "SkillDemand",
     "SkillMention",
     "TaxonomyDocument",
     "WarningCode",
