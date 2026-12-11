@@ -22,6 +22,8 @@ class ResumeRecord(SchemaModel):
     """Stored upload metadata plus the extracted text (never the raw file bytes)."""
 
     resume_id: NonEmptyStr
+    # The authenticated user who uploaded it; None for anonymous demo uploads.
+    owner_id: str | None = None
     filename: NonEmptyStr
     file_type: FileType
     size_bytes: int = Field(gt=0)

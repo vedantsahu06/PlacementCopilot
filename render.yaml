@@ -25,14 +25,32 @@ services:
         value: placement_copilot
       - key: STORAGE_MODE
         value: mongo
-      - key: CHROMA_API_KEY
-        sync: false
-      - key: CHROMA_TENANT
-        sync: false
-      - key: CHROMA_DATABASE
-        sync: false
+      - key: AGENT_ROUTER
+        value: auto
+      - key: AGENT_CHECKPOINT_TTL_SECONDS
+        value: "2592000"
+      # Chroma Cloud stops accepting writes on 2026-12-07 and shuts down on 2026-12-22, so
+      # vectors live in a local Chroma directory. The free plan has no persistent disk:
+      # the 96-posting corpus is re-embedded at startup when the directory is empty
+      # (a few embedding requests). On a paid plan, mount a disk at /app/data/chroma.
+      - key: CHROMA_MODE
+        value: local
       - key: CHROMA_COLLECTION
         value: job_descriptions
+      - key: RETRIEVAL_MODE
+        value: semantic
+      - key: INDEX_ON_STARTUP
+        value: "true"
+      - key: AGENT_LLM
+        value: enabled
+      - key: COPILOT_MODE
+        value: multi
+      - key: AUTH_MODE
+        value: optional
+      - key: JWT_SECRET
+        generateValue: true
+      - key: LOG_FORMAT
+        value: json
       - key: LANGCHAIN_TRACING_V2
         value: "true"
       - key: LANGCHAIN_API_KEY

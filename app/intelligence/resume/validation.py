@@ -10,6 +10,10 @@ from app.schemas.common import FileType
 from app.schemas.resume import ResumeUpload
 
 MAX_RESUME_BYTES = 10 * 1024 * 1024
+# Resumes are short. These bound parser work on hostile files (zip bombs, huge PDFs).
+MAX_PDF_PAGES = 10
+MAX_DOCX_UNCOMPRESSED_BYTES = 30 * 1024 * 1024
+MAX_EXTRACTED_CHARS = 60_000
 
 _DOCX_MIME_TYPES = {
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -33,6 +37,7 @@ class ValidationCode(StrEnum):
     MISMATCHED_FILE_TYPE = "MISMATCHED_FILE_TYPE"
     MISMATCHED_MIME_TYPE = "MISMATCHED_MIME_TYPE"
     ENCRYPTED_PDF = "ENCRYPTED_PDF"
+    TOO_MANY_PAGES = "TOO_MANY_PAGES"
 
 
 class ResumeValidationError(ValueError):
@@ -103,7 +108,14 @@ def validate_resume_file(
 def _is_docx(content: bytes) -> bool:
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
-            names = set(archive.namelist())
+            infos = archive.infolist()
     except (zipfile.BadZipFile, OSError):
         return False
-    return "word/document.xml" in names and "[Content_Types].xml" in names
+    names = {info.filename for info in infos}
+    if "word/document.xml" not in names or "[Content_Types].xml" not in names:
+        return False
+    if sum(info.file_size for info in infos) > MAX_DOCX_UNCOMPRESSED_BYTES:
+        raise ResumeValidationError(
+            ValidationCode.FILE_TOO_LARGE, "The document expands to an unreasonable size."
+        )
+    return True

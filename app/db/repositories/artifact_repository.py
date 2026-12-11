@@ -1,0 +1,125 @@
+"""Generic repository for generated career artifacts.
+
+Each kind lives in its own collection, so indexes and retention can differ per kind,
+but they share one storage contract: an ID, the owning user, the source resume,
+timestamps, and a validated JSON payload.
+"""
+
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
+
+from pymongo import ASCENDING, DESCENDING
+
+from app.db.mongo import get_db
+
+
+class ArtifactKind(StrEnum):
+    SKILL_GAP = "skill_gap"
+    ROADMAP = "roadmap"
+    INTERVIEW_SESSION = "interview_session"
+    RESUME_FEEDBACK = "resume_feedback"
+    RESUME_IMPROVEMENT = "resume_improvement"
+
+
+COLLECTIONS: dict[ArtifactKind, str] = {
+    ArtifactKind.SKILL_GAP: "skill_gaps",
+    ArtifactKind.ROADMAP: "roadmaps",
+    ArtifactKind.INTERVIEW_SESSION: "interview_sessions",
+    ArtifactKind.RESUME_FEEDBACK: "resume_feedback",
+    ArtifactKind.RESUME_IMPROVEMENT: "resume_improvements",
+}
+
+ID_PREFIX: dict[ArtifactKind, str] = {
+    ArtifactKind.SKILL_GAP: "gap",
+    ArtifactKind.ROADMAP: "rmap",
+    ArtifactKind.INTERVIEW_SESSION: "intv",
+    ArtifactKind.RESUME_FEEDBACK: "fdbk",
+    ArtifactKind.RESUME_IMPROVEMENT: "impr",
+}
+
+_INTERNAL = {"_id", "_kind", "_owner_id", "_resume_id", "_created_at", "_updated_at"}
+
+
+class ArtifactRepository:
+    def __init__(self, database: Any) -> None:
+        self.database = database
+
+    @classmethod
+    def from_db(cls) -> "ArtifactRepository":
+        return cls(get_db())
+
+    def _collection(self, kind: ArtifactKind) -> Any:
+        return self.database[COLLECTIONS[kind]]
+
+    async def ensure_indexes(self) -> None:
+        for kind in ArtifactKind:
+            collection = self._collection(kind)
+            await collection.create_index(
+                [("_owner_id", ASCENDING), ("_created_at", DESCENDING)],
+                name=f"ix_{kind.value}_owner_created",
+            )
+            await collection.create_index(
+                [("_resume_id", ASCENDING), ("_created_at", DESCENDING)],
+                name=f"ix_{kind.value}_resume_created",
+            )
+
+    async def put(
+        self,
+        kind: ArtifactKind,
+        artifact_id: str,
+        payload: dict[str, Any],
+        *,
+        owner_id: str | None,
+        resume_id: str | None,
+    ) -> None:
+        now = datetime.now(UTC)
+        document = {
+            **payload,
+            "_id": artifact_id,
+            "_kind": kind.value,
+            "_owner_id": owner_id,
+            "_resume_id": resume_id,
+            "_updated_at": now,
+        }
+        await self._collection(kind).update_one(
+            {"_id": artifact_id},
+            {"$set": document, "$setOnInsert": {"_created_at": now}},
+            upsert=True,
+        )
+
+    async def get(self, kind: ArtifactKind, artifact_id: str) -> dict[str, Any] | None:
+        document = await self._collection(kind).find_one({"_id": artifact_id})
+        if document is None:
+            return None
+        return _public(document)
+
+    async def owner_of(self, kind: ArtifactKind, artifact_id: str) -> str | None:
+        document = await self._collection(kind).find_one(
+            {"_id": artifact_id}, projection={"_owner_id": 1}
+        )
+        return None if document is None else document.get("_owner_id")
+
+    async def list(
+        self,
+        kind: ArtifactKind,
+        *,
+        owner_id: str | None = None,
+        resume_id: str | None = None,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        query: dict[str, Any] = {}
+        if owner_id is not None:
+            query["_owner_id"] = owner_id
+        if resume_id is not None:
+            query["_resume_id"] = resume_id
+        cursor = self._collection(kind).find(query).sort("_created_at", DESCENDING).limit(limit)
+        return [_public(document) async for document in cursor]
+
+    async def delete(self, kind: ArtifactKind, artifact_id: str) -> bool:
+        result = await self._collection(kind).delete_one({"_id": artifact_id})
+        return bool(result.deleted_count)
+
+
+def _public(document: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in document.items() if key not in _INTERNAL}

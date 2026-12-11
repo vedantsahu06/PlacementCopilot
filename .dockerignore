@@ -14,7 +14,9 @@ htmlcov
 !.env.example
 backend
 ai_agent
-data
+# Runtime data (taxonomy, JD corpus) is required; vectors and eval sets are not.
+data/chroma
+data/eval
 docs
 tests
 web/node_modules

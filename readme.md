@@ -1,199 +1,211 @@
 # Placement Copilot
 
-An AI career intelligence agent for resume analysis, job-description matching, skill-gap
-planning, and interview preparation.
+An AI placement assistant for students and early-career engineers. It reviews resumes,
+researches real job postings, finds skill gaps, builds learning roadmaps, and runs mock
+interviews, with a LangGraph multi-agent copilot on top.
 
-> **Status: Phase 1 complete — deterministic resume intelligence and a working product flow.**
-> Canonical schemas, a 249-skill curated taxonomy, deterministic PDF/DOCX parsing, a
-> 96-entry public JD corpus, deterministic ATS/match/role-insight engines, and a five-step
-> React workspace are in place. The API/UI flow runs on MongoDB Atlas in production and on
-> an ephemeral memory store for demos. Live Atlas verification is still pending a working
-> cluster URI.
+The design rule throughout: **deterministic code owns facts, the LLM owns language.**
+Parsing, scores, skill gaps, IDs, ordering, and durations are computed in Python and
+tested. Gemini writes explanations, roadmap content, questions, rewrites, and evaluations,
+and its output is validated against those facts before anything is stored.
 
-## Why this project
+## What it does
 
-Most resume tools produce a keyword score and generic advice. Placement Copilot is designed
-to answer a more useful question:
-
-> What should I learn next, why does it matter for the roles I want, and how do I prove it?
-
-The agent combines a curated job-description corpus, deterministic skill analysis, and
-Gemini-backed reasoning. A supervisor routes work to specialist flows rather than letting a
-free-roaming model decide everything.
+| Capability | How |
+|---|---|
+| Resume parsing | PDF/DOCX → structured resume with a 249-skill taxonomy (aliases, related skills). Deterministic, no LLM. |
+| ATS-style score | Weighted rubric (keywords, sections, contact, impact, formatting…) per role family or posting. Deterministic. |
+| Job match | One posting vs the resume over six weighted dimensions. Deterministic. |
+| JD retrieval | 96 real postings (12 role families × seniority) embedded with Gemini into Chroma; lexical fallback. |
+| Skill gap | Coverage across many postings: matched / adjacent / missing, common vs specific vs preferred-only, priority score. |
+| Resume feedback | Gemini review grounded in the ATS score and gap; unsupported claims are dropped. |
+| Bullet rewrites | Gemini drafts; a guard rejects any rewrite that adds numbers, skills, or claims not on the resume (`[X%]` placeholders allowed). Applying needs user approval. |
+| Roadmap | Budget-aware plan (weeks × hours) computed in code; Gemini fills topics, practice, and mini-projects. Draft → accepted → superseded. |
+| Mock interview | Questions grounded in the resume and gaps; answers graded on a fixed rubric (correctness, depth, clarity, examples). |
+| Copilot | Supervisor + 4 specialist agents (resume, job market, learning, interview), approval-gated actions, long-term memory. |
+| Accounts | Register/login (scrypt + JWT), per-user isolation of resumes, reports, artifacts, threads, and memory. |
+| Progress | Mark roadmap skills complete; progress against the accepted roadmap. |
 
 ## Architecture
 
-```text
-React SPA (Vite + TypeScript + Tailwind)
-        |
-        | HTTPS / SSE
-        v
-FastAPI
-  |-- REST API and run orchestration
-  |-- LangGraph supervisor
-  |     |-- Resume intelligence
-  |     |-- JD / market intelligence
-  |     |-- Career planning
-  |     `-- Interview preparation
-  |
-  |-- Gemini             reasoning + generation
-  |-- Chroma Cloud       JD vectors / semantic retrieval
-  `-- MongoDB Atlas      app data + checkpoints + long-term memory
+```mermaid
+flowchart LR
+    UI[React SPA] -->|REST + JWT| API[FastAPI]
+    API --> AUTH[Auth: scrypt + JWT]
+    API --> WS[Workspace service<br/>parse · ATS · match]
+    API --> CAREER[Career service<br/>gap · roadmap · feedback · rewrites · interview]
+    API --> P2[Phase 2 graph<br/>rule/Gemini router + HITL corrections]
+    API --> COP[Copilot runtime]
+    COP --> SUP[Supervisor agent]
+    SUP --> RA[resume_agent]
+    SUP --> JA[job_market_agent]
+    SUP --> LA[learning_agent]
+    SUP --> IA[interview_agent]
+    SUP --> ACT[approval-gated actions<br/>apply rewrites · accept roadmap]
+    RA & JA & LA & IA --> CAREER
+    CAREER --> LLM[Gemini structured output<br/>flash → flash-lite fallback]
+    CAREER --> RET[JD retriever<br/>Chroma semantic → lexical fallback]
+    WS & CAREER --> DB[(MongoDB<br/>resumes · reports · artifacts · users)]
+    COP --> CK[(Mongo checkpoints<br/>TTL 30 days)]
+    COP --> MEM[(Mongo store<br/>user memory)]
 ```
 
-One Render Docker service serves both the API and the built React app. MongoDB is the only
-database: domain documents, GridFS files, LangGraph checkpoints, and the long-term store.
+### Copilot turn with an approval
 
-## Stack
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant S as Supervisor
+    participant R as resume_agent
+    participant T as Tools / services
+    U->>S: "Improve my project bullets"
+    S->>R: delegate(task)
+    R->>T: propose_resume_improvements
+    T-->>R: rewrites (guarded), improvement_id
+    R-->>S: summary + improvement_id
+    S-->>U: proposed rewrites
+    U->>S: "Apply them"
+    S->>S: apply_resume_improvements → interrupt
+    S-->>U: awaiting_approval (interrupt_id, args)
+    U->>S: POST /decisions approve | reject
+    S->>T: apply (only if approved) → resume parse v2
+    S-->>U: result
+```
 
-| Layer | Choice |
+Key decisions:
+
+- **Specialists as tools.** The supervisor calls each specialist as a tool with a
+  self-contained task, so a specialist sees only its task, not the whole chat. Artifact IDs
+  bubble up into the turn response.
+- **Approvals at the supervisor level.** Only two tools change saved data; both are wrapped
+  in LangChain's `HumanInTheLoopMiddleware` and resumed with `Command(resume=...)`.
+- **Bounded loops.** Model-call and tool-call limits per agent, plus a recursion limit as a
+  backstop.
+- **Resilience.** Per-minute 429s get short backoff retries; daily quota or server errors
+  switch to the fallback model; if every model is out, the API returns a clean `429
+  LLM_RATE_LIMITED`.
+- **Memory is narrow.** Long-term memory holds structured preferences and progress
+  (targets, time budget, accepted roadmap, completed skills, interview summaries), never
+  raw chat. Threads (checkpoints) expire after 30 days. Anonymous users get no memory.
+
+## Security
+
+- Secrets come only from the environment; `.env` files are git- and docker-ignored.
+- Passwords: `hashlib.scrypt` with per-user salt and constant-time comparison. Login gives
+  the same answer for unknown emails and wrong passwords.
+- JWT (HS256) with `exp`/`iat`/`iss` checks. Production refuses to start without
+  `JWT_SECRET`. An invalid token is rejected even when anonymous use is allowed.
+- Isolation: every resume, report, artifact, agent thread, copilot thread, and memory
+  profile is owner-scoped. "Not yours" and "doesn't exist" return the same 404.
+- Uploads: type sniffing, size limit, page/character limits.
+- Prompt injection: resume text, postings, and candidate answers are wrapped in labelled
+  tags with explicit "data, not instructions" rules. The routing eval includes injection
+  cases.
+- Fabrication guards: rewrites cannot add numbers or skills; feedback drops unsupported
+  claims; tool failures tell the agent not to improvise the result.
+- Errors: unknown exceptions return a generic 500 with a request ID; traces stay in server
+  logs. Logs never contain request bodies, tokens, or resume text.
+
+## API overview
+
+| Area | Endpoints |
 |---|---|
-| API | Python 3.13, FastAPI, Pydantic v2 |
-| Agent | LangGraph 1.x, LangChain |
-| LLM | Gemini 3.5 Flash / Flash Lite |
-| Retrieval | Chroma Cloud, Gemini embeddings |
-| Persistence | MongoDB Atlas, `langgraph-checkpoint-mongodb`, `langgraph-store-mongodb` |
-| UI | React 19, Vite, TypeScript, Tailwind CSS 4, shadcn/ui, TanStack Query, Recharts |
-| Deploy | Docker, Render |
+| Auth | `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me` |
+| Resumes | `POST /api/resumes`, `GET/PATCH /api/resumes/{id}` |
+| Scoring | `POST /api/ats/score`, `POST /api/match`, `GET /api/ats/reports/{id}`, `GET /api/match/reports/{id}` |
+| Market | `GET /api/roles`, `GET /api/roles/{family}/jobs`, `GET /api/roles/{family}/insights`, `POST /api/jds/search` |
+| Career | `POST /api/skill-gaps`, `POST /api/roadmaps`, `POST /api/roadmaps/{id}/status`, `POST /api/feedback`, `POST /api/improvements`, `POST /api/improvements/{id}/decision`, `POST /api/interviews`, `POST /api/interviews/{id}/answers` (+ GETs) |
+| Copilot | `POST /api/copilot/chat`, `POST /api/copilot/threads/{id}/decisions`, `GET /api/copilot/threads/{id}` |
+| Progress | `GET /api/progress`, `POST /api/progress/update`, `GET/DELETE /api/memory` |
+| Phase 2 agent | `POST /api/agent/runs`, `POST /api/agent/threads/{id}/resume`, `GET /api/agent/threads/{id}` |
+| System | `GET /health`, `GET /api/ready` |
+
+Interactive docs: `/docs`.
+
+## Setup
+
+Prerequisites: Python 3.13, [uv](https://docs.astral.sh/uv/), Node 22+, a Gemini API key.
+MongoDB is optional locally (`STORAGE_MODE=memory`).
+
+```bash
+uv sync
+cp .env.example .env            # set GEMINI_API_KEY; JWT_SECRET for anything shared
+uv run python -m scripts.index_jds   # embed the 96 postings into data/chroma (once)
+uv run uvicorn app.main:app --reload
+```
+
+UI dev server: `cd web && npm install && npm run dev` (http://localhost:5173).
+
+### Docker
+
+```bash
+docker compose up --build             # API + SPA on :8000, MongoDB, Chroma volume
+docker compose run --rm index         # optional: the app also indexes on first start
+```
+
+### Render
+
+`render.yaml` deploys one Docker service. Set `GEMINI_API_KEY` and `MONGODB_URI` in the
+dashboard; `JWT_SECRET` is generated. The free plan has no persistent disk, so the JD
+index is rebuilt at startup when empty (a few embedding calls).
+
+> **Chroma Cloud** stopped accepting writes on 2026-12-07 and shuts down on 2026-12-22.
+> The default is now an embedded local Chroma (`CHROMA_MODE=local`).
+
+Important settings (see `.env.example`): `STORAGE_MODE`, `AUTH_MODE` (`optional` lets
+anonymous demo use continue; `required` forces sign-in), `AGENT_LLM`, `COPILOT_MODE`
+(`multi`/`single`), `RETRIEVAL_MODE`, `LOG_FORMAT` (`json` in production),
+`LANGCHAIN_TRACING_V2` + `LANGCHAIN_API_KEY` for LangSmith traces.
+
+## Testing and evaluation
+
+```bash
+uv run pytest                     # offline: memory storage, fake LLMs, scripted agents
+uv run ruff check app scripts tests && uv run ruff format --check app scripts tests
+uv run mypy app scripts
+```
+
+The test suite needs no network. Agents are tested with a scripted tool-calling chat model
+(delegation, approvals, rejection, thread isolation, memory, loop limits, fallback, quota
+errors).
+
+Live checks (use real quota):
+
+| Script | Checks |
+|---|---|
+| `scripts.smoke_copilot` | 6-turn multi-agent conversation incl. an approval that is rejected |
+| `scripts.smoke_career` | gap → feedback → roadmap → rewrites → interview → evaluation |
+| `scripts.smoke_agent` | Phase 2 graph with Mongo checkpoints and a HITL correction |
+| `scripts.eval_retrieval` | hit@1 / P@5 / MRR on 24 labelled queries |
+| `scripts.eval_copilot_routing` | first-tool accuracy of the supervisor |
+
+Latest recorded results are in [docs/phases/phase-2-6.md](docs/phases/phase-2-6.md).
 
 ## Repository layout
 
 ```text
 app/
-  api/routes/          health, resume, role, and scoring endpoints
-  db/                  async MongoDB client and repositories
-  graph/               shared state and checkpoint spike
-  intelligence/        taxonomy, resume parser, JD extraction, scoring engines
-  schemas/             canonical Pydantic contracts
-  services/            workspace storage, corpus catalog, Gemini, and Chroma
-  config.py            environment-backed settings
-  main.py              FastAPI app and SPA host
-web/                   React five-step product workspace
-scripts/               provider smoke tests and JD ingestion
-tests/                 API, parser, taxonomy, corpus, scoring, and repository tests
-data/taxonomy/         curated skill taxonomy
-data/jds/              validated 96-entry job-description corpus
-docs/                  phase notes and runbooks
-backend/               legacy Node/Express implementation (reference only)
-ai_agent/              legacy LangGraph experiment (reference only)
+  api/routes/        auth, resumes, scoring, roles, career, copilot, progress, agent, health
+  copilot/           supervisor + specialists, tools, runtime (HITL, threads)
+  graph/             Phase 2 supervisor graph, router, checkpointing
+  intelligence/      taxonomy, parser, JD retrieval, scoring, skill gap, generation
+  schemas/           Pydantic contracts
+  services/          workspace, career, auth, memory, retrieval, storage, Gemini, Chroma
+  observability.py   request IDs and logging
+data/                taxonomy, JD corpus, eval sets
+scripts/             indexing, smoke tests, evaluations
+tests/               offline test suite
+web/                 React workspace (Phase 1 flow)
 ```
 
-## Local setup
+## Limitations
 
-Prerequisites: Python 3.13, `uv`, Node 22+, and provider credentials.
-
-```bash
-uv sync --python 3.13
-cp .env.example .env        # fill in keys; Windows: copy .env.example .env
-
-cd web
-npm install
-cd ..
-
-uv run uvicorn app.main:app --reload
-```
-
-In a second terminal:
-
-```bash
-cd web
-npm run dev
-```
-
-- App: http://localhost:8000 (built SPA) or http://localhost:5173 (Vite dev server)
-- API docs: http://localhost:8000/docs
-- Health: http://localhost:8000/health
-- Readiness: http://localhost:8000/api/ready?deep=true
-
-`STORAGE_MODE` controls persistence:
-
-- `auto` (default) uses MongoDB when reachable, otherwise an ephemeral memory store.
-- `mongo` requires MongoDB and fails startup if it is unavailable (production setting).
-- `memory` always uses the ephemeral store for local demos and tests.
-
-The settings loader also accepts the existing `backend/.env` and `ai_agent/.env` files during
-local development. Do not commit those files.
-
-## Product flow
-
-1. **Upload** a PDF or DOCX, or use `web/public/sample-resume.pdf`.
-2. **Review** the deterministic parse, fix contact fields, summary, skills, or entries, and
-   save the corrections as a new parse version.
-3. **Run an ATS report** for a role family, optional seniority, or one specific corpus job.
-4. **Explore role insights**: skill demand, seniority mix, education, experience, locations,
-   work modes, and the underlying corpus jobs.
-5. **Run a match report** for a selected job, with matched and missing skills, strengths,
-   gaps, and six weighted dimensions.
-
-The current resume ID is restored from `localStorage`, so a page refresh keeps the workspace
-without requiring authentication. The header badge reports whether storage is MongoDB or an
-ephemeral demo store.
-
-## Verification
-
-```bash
-uv run pytest
-uv run ruff check app scripts tests
-uv run ruff format --check app scripts tests
-uv run mypy app
-uv run python -m scripts.ingest_jds --dry-run
-
-uv run python -m scripts.smoke_mongo
-uv run python -m scripts.smoke_chroma
-uv run python -m scripts.smoke_gemini
-uv run python -m scripts.smoke_checkpoint
-
-cd web
-npm run lint
-npm run build
-```
-
-Current Phase 1 status: **194 tests pass**, backend lint/format/type checks pass, and the
-React lint/build pass. A browser end-to-end run with memory storage completed upload,
-review, corrections (parse v2), ATS scoring, role insights, and job matching.
-
-`ingest_jds --dry-run` validates the 96-entry corpus without touching MongoDB. Use
-`--apply --version 1.0.0` only after Atlas is configured. The deterministic scoring suite
-uses fixed fixtures, so it needs no MongoDB, Gemini, or Chroma access.
-
-`smoke_checkpoint` runs a throwaway graph through a real human-in-the-loop interrupt, resumes
-it from a MongoDB checkpoint, and verifies a `MongoDBStore` round-trip.
-
-The live MongoDB checks are currently blocked: the configured Atlas host no longer resolves.
-The memory fallback is labeled in the UI and is for demos only. Production uses
-`STORAGE_MODE=mongo`, so it cannot silently fall back.
-
-## Deployment
-
-```bash
-docker build -t placement-copilot .
-docker run --env-file .env -p 8000:8000 placement-copilot
-```
-
-`render.yaml` describes the free-tier Render web service. Add secrets in the Render
-dashboard; `MONGODB_URI`, `GEMINI_API_KEY`, and Chroma credentials are intentionally not
-committed. The container listens on `$PORT` and exposes `/health` for Render's health check.
-
-## Roadmap
-
-| Phase | Scope |
-|---|---|
-| 0 | Foundation, provider smoke tests, checkpoint spike, deployment skeleton |
-| 1 | Canonical schemas, skill taxonomy, 96-entry JD corpus, deterministic parser, ATS/match/insight engines, API and five-step React workspace |
-| 2 | Supervisor graph, tool wrappers, Mongo checkpoints, HITL |
-| 3 | Long-term memory and three specialist subgraphs |
-| 4 | Gemini explanations, skill-gap roadmap, interview preparation, SSE progress |
-| 5 | CI, evaluation, Docker/Render polish, portfolio README |
-
-Detailed Phase 0 notes are in [docs/phase0.md](docs/phase0.md). The Phase 1 plan and
-verification records are in [docs/phase1-plan.md](docs/phase1-plan.md).
-
-## Legacy code
-
-`backend/` and `ai_agent/` are earlier Node and Python experiments. They remain on the
-branch for reference only; the Python service in `app/` is the source of truth. The previous
-`v2-langchain` work is preserved in a local git stash.
-
-## Author
-
-Vedant Sahu — backend engineering, AI systems, and career intelligence.
+- The React UI covers the Phase 1 flow (upload, review, ATS, insights, match). Login,
+  copilot chat, roadmap, and interview screens are API-only for now.
+- No learning-resources tool: the app cannot verify URLs, and the brief forbids inventing
+  them. Roadmaps give topics, practice tasks, and projects instead of links.
+- The Gemini free tier allows about 20 requests per day per model; a full copilot session
+  uses most of that. Plan for a paid key in real use.
+- The JD corpus is a fixed snapshot of 96 postings, not live job data.
+- Recruiter features are out of scope; ownership checks and the artifact repository are
+  structured so a recruiter role can be added later.

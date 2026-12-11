@@ -20,7 +20,9 @@ def get_chat_model(
         temperature=temperature,
         max_output_tokens=max_output_tokens,
         timeout=60,
-        max_retries=3,
+        # Retries cover brief per-minute 429s and 5xx; daily-quota 429s fail fast after
+        # these attempts and are handled by model fallback.
+        max_retries=settings.llm_max_retries,
     )
 
 

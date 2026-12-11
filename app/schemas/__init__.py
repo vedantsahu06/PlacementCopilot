@@ -1,5 +1,18 @@
 """Canonical Pydantic contracts shared by API, services, and storage."""
 
+from app.schemas.agent import (
+    AgentAction,
+    AgentArtifacts,
+    AgentCorrectionDraft,
+    AgentIntent,
+    AgentInterrupt,
+    AgentPlan,
+    AgentResumeRequest,
+    AgentRunRequest,
+    AgentRunResponse,
+    AgentStatus,
+    AgentToolResult,
+)
 from app.schemas.api import (
     ATSScoreRequest,
     JobSummary,
@@ -50,6 +63,17 @@ from app.schemas.taxonomy import SkillCategory, SkillDefinition, TaxonomyDocumen
 __all__ = [
     "ROLE_FAMILIES",
     "ATSScoreRequest",
+    "AgentAction",
+    "AgentArtifacts",
+    "AgentCorrectionDraft",
+    "AgentIntent",
+    "AgentInterrupt",
+    "AgentPlan",
+    "AgentResumeRequest",
+    "AgentRunRequest",
+    "AgentRunResponse",
+    "AgentStatus",
+    "AgentToolResult",
     "ATSComponent",
     "ATSComponentScore",
     "ATSReport",

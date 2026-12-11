@@ -1,0 +1,24 @@
+{"query": "Python REST API developer working with PostgreSQL and Docker", "role_family": "backend"}
+{"query": "build scalable server-side microservices in Java Spring Boot", "role_family": "backend"}
+{"query": "React and TypeScript developer building accessible user interfaces", "role_family": "frontend"}
+{"query": "CSS, design systems and component libraries for the web", "role_family": "frontend"}
+{"query": "end to end product engineer: Node.js APIs plus React screens", "role_family": "fullstack"}
+{"query": "ship features across the whole web stack from database to UI", "role_family": "fullstack"}
+{"query": "Swift and Kotlin apps for phones", "role_family": "mobile"}
+{"query": "Flutter or React Native cross platform app developer", "role_family": "mobile"}
+{"query": "build ETL pipelines with Spark, Airflow and a cloud data warehouse", "role_family": "data_engineering"}
+{"query": "streaming data with Kafka into Snowflake and dbt models", "role_family": "data_engineering"}
+{"query": "statistics, A/B testing and product analytics with SQL and Python", "role_family": "data_science"}
+{"query": "build predictive models and dashboards for business stakeholders", "role_family": "data_science"}
+{"query": "train and deploy deep learning models with PyTorch", "role_family": "ai_ml"}
+{"query": "LLM applications, retrieval augmented generation and prompt engineering", "role_family": "ai_ml"}
+{"query": "Kubernetes, Terraform and CI/CD on AWS", "role_family": "devops_cloud"}
+{"query": "site reliability engineer on-call, observability and incident response", "role_family": "devops_cloud"}
+{"query": "application security, penetration testing and threat modeling", "role_family": "cybersecurity"}
+{"query": "SOC analyst monitoring SIEM alerts and vulnerability management", "role_family": "cybersecurity"}
+{"query": "Selenium and Cypress test automation framework", "role_family": "qa_automation"}
+{"query": "write automated regression tests and own release quality", "role_family": "qa_automation"}
+{"query": "firmware in C for microcontrollers and RTOS", "role_family": "embedded_iot"}
+{"query": "connected hardware devices, sensors and embedded Linux", "role_family": "embedded_iot"}
+{"query": "network administrator: routing, switching, firewalls", "role_family": "it_network"}
+{"query": "IT support and systems administration for Windows and Active Directory", "role_family": "it_network"}

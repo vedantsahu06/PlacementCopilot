@@ -11,6 +11,8 @@ from pypdf import PdfReader
 
 from app.intelligence.resume.normalization import detect_multi_column, is_low_text_quality
 from app.intelligence.resume.validation import (
+    MAX_EXTRACTED_CHARS,
+    MAX_PDF_PAGES,
     ResumeValidationError,
     ValidationCode,
 )
@@ -27,8 +29,18 @@ class ExtractionResult:
 
 def extract_text(upload: ResumeUpload, content: bytes) -> ExtractionResult:
     if upload.file_type == FileType.PDF:
-        return _extract_pdf(content)
-    return _extract_docx(content)
+        result = _extract_pdf(content)
+    else:
+        result = _extract_docx(content)
+    if len(result.text) > MAX_EXTRACTED_CHARS:
+        result.text = result.text[:MAX_EXTRACTED_CHARS]
+        result.warnings.append(
+            ParseWarning(
+                code="TEXT_TRUNCATED",
+                message="The resume is unusually long; only the first part was analyzed.",
+            )
+        )
+    return result
 
 
 def _extract_pdf(content: bytes) -> ExtractionResult:
@@ -50,6 +62,12 @@ def _extract_pdf(content: bytes) -> ExtractionResult:
             raise ResumeValidationError(
                 ValidationCode.ENCRYPTED_PDF, "The PDF is password-protected."
             )
+
+    if len(reader.pages) > MAX_PDF_PAGES:
+        raise ResumeValidationError(
+            ValidationCode.TOO_MANY_PAGES,
+            f"Resumes are limited to {MAX_PDF_PAGES} pages.",
+        )
 
     pages: list[str] = []
     failed_pages = 0

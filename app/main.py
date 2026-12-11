@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -10,9 +10,25 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.errors import register_error_handlers
-from app.api.routes import health, resumes, roles, scoring
-from app.config import configure_tracing, get_settings
+from app.api.routes import (
+    agent,
+    auth,
+    career,
+    copilot,
+    health,
+    progress,
+    resumes,
+    roles,
+    scoring,
+)
+from app.config import Settings, configure_tracing, get_settings
+from app.copilot.runtime import build_copilot_runtime
 from app.db.mongo import close_mongo
+from app.graph.runtime import build_agent_runtime
+from app.intelligence.generation.llm import GeminiStructuredLLM
+from app.observability import RequestContextMiddleware, configure_logging
+from app.services.auth import MemoryUserStore, MongoUserStore, TokenService, UserStore
+from app.services.memory import open_user_memory
 from app.services.storage import build_workspace_store
 
 logger = logging.getLogger(__name__)
@@ -26,22 +42,74 @@ async def lifespan(application: FastAPI):
     configure_tracing()
     store = await build_workspace_store(settings)
     application.state.workspace_store = store
+    users: UserStore = MongoUserStore.from_db() if store.backend == "mongo" else MemoryUserStore()
+    await users.initialize()
+    application.state.users = users
+    application.state.tokens = TokenService.from_settings(settings)
+    if settings.index_on_startup:
+        await _ensure_jd_index(settings)
+    llm = GeminiStructuredLLM() if settings.llm_enabled else None
+    application.state.llm = llm
+    runtime = build_agent_runtime(settings, store)
+    application.state.agent_runtime = runtime
+    memory_stack = ExitStack()
+    memory = open_user_memory(settings, store.backend, memory_stack)
+    application.state.memory = memory
+    copilot_runtime = (
+        build_copilot_runtime(settings, store, llm, memory=memory) if llm is not None else None
+    )
+    application.state.copilot = copilot_runtime
     logger.info(
-        "Starting %s (env=%s, storage=%s, mongo=%s, chroma=%s, gemini=%s)",
+        "Starting %s (env=%s, storage=%s, checkpoints=%s, router=%s, chroma=%s, gemini=%s)",
         settings.app_name,
         settings.environment,
         store.backend,
-        settings.has_mongo,
+        runtime.checkpoint_backend,
+        runtime.router_backend,
         settings.has_chroma,
         settings.has_gemini,
     )
-    yield
-    await store.close()
-    await close_mongo()
+    try:
+        yield
+    finally:
+        if copilot_runtime is not None:
+            copilot_runtime.close()
+        runtime.close()
+        memory_stack.close()
+        await store.close()
+        await close_mongo()
+
+
+async def _ensure_jd_index(settings: Settings) -> None:
+    """Embed the JD corpus if semantic retrieval is on and the collection is empty.
+
+    Failures are logged and retrieval falls back to lexical search; the API still starts.
+    """
+
+    if settings.retrieval_mode != "semantic" or not settings.has_chroma or not settings.has_gemini:
+        return
+    import asyncio
+
+    from app.intelligence.jd.corpus import load_corpus
+    from app.intelligence.jd.retrieval import sync_index
+    from app.services.retrieval import get_embedder, get_jd_collection
+
+    def run() -> None:
+        collection = get_jd_collection()
+        if collection.count() > 0:
+            return
+        report = sync_index(collection, load_corpus(), get_embedder())
+        logger.info("jd_index.startup_sync added=%s", report.added)
+
+    try:
+        await asyncio.to_thread(run)
+    except Exception:
+        logger.exception("jd_index.startup_sync failed; lexical fallback will be used")
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
+    configure_logging(settings.log_level, settings.log_format)
 
     application = FastAPI(
         title=settings.app_name,
@@ -61,9 +129,16 @@ def create_app() -> FastAPI:
     # Render health check stays at /health. The React app uses /api/*.
     application.include_router(health.router, include_in_schema=False)
     application.include_router(health.router, prefix="/api", tags=["system"])
+    application.include_router(auth.router, prefix="/api")
     application.include_router(resumes.router, prefix="/api")
     application.include_router(roles.router, prefix="/api")
     application.include_router(scoring.router, prefix="/api")
+    application.include_router(career.router, prefix="/api")
+    application.include_router(agent.router, prefix="/api")
+    application.include_router(copilot.router, prefix="/api")
+    application.include_router(progress.router, prefix="/api")
+    # Outermost, so the request ID covers CORS and error handling too.
+    application.add_middleware(RequestContextMiddleware)
     register_error_handlers(application)
 
     if WEB_DIST.is_dir():

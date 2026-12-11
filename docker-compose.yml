@@ -1,0 +1,51 @@
+# Local development stack: API + SPA, MongoDB, and persistent Chroma vectors.
+#
+#   cp .env.example .env            # set GEMINI_API_KEY and JWT_SECRET
+#   docker compose up --build
+#   docker compose run --rm index   # embed the JD corpus into Chroma (once, then on change)
+#
+# Production (Render) uses render.yaml with MongoDB Atlas instead of the mongo service.
+
+services:
+  app:
+    build: .
+    env_file: .env
+    environment:
+      ENVIRONMENT: development
+      STORAGE_MODE: mongo
+      MONGODB_URI: mongodb://mongo:27017
+      MONGODB_DB: placement_copilot
+      CHROMA_MODE: local
+      CHROMA_PATH: /app/data/chroma
+    ports:
+      - "8000:8000"
+    volumes:
+      - chroma-data:/app/data/chroma
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  index:
+    build: .
+    env_file: .env
+    environment:
+      CHROMA_MODE: local
+      CHROMA_PATH: /app/data/chroma
+    volumes:
+      - chroma-data:/app/data/chroma
+    command: ["python", "-m", "scripts.index_jds"]
+    profiles: ["tools"]
+
+  mongo:
+    image: mongo:7
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  chroma-data:
+  mongo-data:

@@ -77,3 +77,50 @@ def test_size_limit_is_enforced_before_parsing() -> None:
 def test_pdf_magic_may_be_preceded_by_whitespace() -> None:
     upload = validate_resume_file("resume.pdf", b"\n" + make_pdf(SAMPLE_TEXT))
     assert upload.file_type == FileType.PDF
+
+
+def test_docx_zip_bombs_are_rejected() -> None:
+    import io
+    import zipfile
+
+    from app.intelligence.resume.validation import (
+        MAX_DOCX_UNCOMPRESSED_BYTES,
+        ResumeValidationError,
+        ValidationCode,
+        validate_resume_file,
+    )
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        archive.writestr("word/document.xml", b"0" * (MAX_DOCX_UNCOMPRESSED_BYTES + 1))
+    content = buffer.getvalue()
+    assert len(content) < 1024 * 1024  # small on disk, huge when expanded
+    with pytest.raises(ResumeValidationError) as info:
+        validate_resume_file("bomb.docx", content)
+    assert info.value.code is ValidationCode.FILE_TOO_LARGE
+
+
+def test_pdfs_over_the_page_limit_are_rejected() -> None:
+    import io
+
+    from pypdf import PdfWriter
+
+    from app.intelligence.resume.extraction import extract_text
+    from app.intelligence.resume.validation import (
+        MAX_PDF_PAGES,
+        ResumeValidationError,
+        ValidationCode,
+        validate_resume_file,
+    )
+
+    writer = PdfWriter()
+    for _ in range(MAX_PDF_PAGES + 1):
+        writer.add_blank_page(width=612, height=792)
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    content = buffer.getvalue()
+    upload = validate_resume_file("long.pdf", content)
+    with pytest.raises(ResumeValidationError) as info:
+        extract_text(upload, content)
+    assert info.value.code is ValidationCode.TOO_MANY_PAGES

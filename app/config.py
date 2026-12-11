@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     environment: str = "development"
     debug: bool = True
     log_level: str = "INFO"
+    log_format: Literal["text", "json"] = "text"
 
     gemini_api_key: str | None = Field(
         default=None,
@@ -40,14 +41,48 @@ class Settings(BaseSettings):
     # mongo: require Mongo. memory: always ephemeral (tests and local demos).
     storage_mode: Literal["auto", "mongo", "memory"] = "auto"
 
+    # Agent supervisor routing: auto uses Gemini when configured and falls back to
+    # deterministic rules. rules/gemini force one backend for tests and debugging.
+    agent_router: Literal["auto", "rules", "gemini"] = "auto"
+    # enabled: Gemini-backed generation and the copilot agent when a key is configured.
+    # disabled: never call an LLM (tests, offline demos); LLM endpoints return 503.
+    agent_llm: Literal["enabled", "disabled"] = "enabled"
+    # multi: supervisor + specialist agents. single: one agent with every tool.
+    copilot_mode: Literal["multi", "single"] = "multi"
+    # Tool-routing model for the copilot agents; defaults to GEMINI_LITE_MODEL (fast,
+    # separate quota). Content generation uses GEMINI_MODEL. Each falls back to the other
+    # when rate limited.
+    copilot_model: str | None = None
+    llm_max_retries: int = Field(default=2, ge=0, le=6)
+    # Checkpoints hold messages and approvals, not documents. Expire them so the
+    # free-tier Atlas database does not grow without bound.
+    agent_checkpoint_ttl_seconds: int = 60 * 60 * 24 * 30
+
+    # local: on-disk PersistentClient at chroma_path. cloud: Chroma Cloud (read-only
+    # since 2026-12-07; kept only for migration).
+    chroma_mode: Literal["local", "cloud"] = "local"
+    chroma_path: str = "data/chroma"
     chroma_api_key: str | None = None
     chroma_tenant: str | None = None
     chroma_database: str | None = None
     chroma_collection: str = "job_descriptions"
+    gemini_embedding_model: str = "gemini-embedding-001"
+    # Matryoshka truncation: 768 dims keeps quality and cuts vector storage 4x.
+    embedding_dimensions: int = 768
+    # semantic: Chroma + Gemini embeddings with lexical fallback. lexical: never embed.
+    retrieval_mode: Literal["semantic", "lexical"] = "semantic"
 
     langchain_tracing_v2: bool = False
     langchain_api_key: str | None = None
     langchain_project: str = "placement-copilot"
+
+    # optional: anonymous use allowed, signed-in users get isolation and memory.
+    # required: every /api route except health, auth, and the public catalog needs a token.
+    auth_mode: Literal["optional", "required"] = "optional"
+    jwt_secret: str | None = None
+    jwt_ttl_minutes: int = Field(default=60 * 24, ge=5, le=60 * 24 * 30)
+    # Index the JD corpus into Chroma at startup when the collection is empty.
+    index_on_startup: bool = True
 
     cors_origins: str = "http://localhost:5173,http://localhost:8000"
 
@@ -60,12 +95,20 @@ class Settings(BaseSettings):
         return bool(self.mongodb_uri)
 
     @property
-    def has_chroma(self) -> bool:
+    def has_chroma_cloud(self) -> bool:
         return bool(self.chroma_api_key and self.chroma_tenant and self.chroma_database)
+
+    @property
+    def has_chroma(self) -> bool:
+        return self.chroma_mode == "local" or self.has_chroma_cloud
 
     @property
     def has_gemini(self) -> bool:
         return bool(self.gemini_api_key)
+
+    @property
+    def llm_enabled(self) -> bool:
+        return self.has_gemini and self.agent_llm == "enabled"
 
 
 @lru_cache

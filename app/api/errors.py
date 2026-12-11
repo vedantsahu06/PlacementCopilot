@@ -5,9 +5,12 @@ import logging
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from app.graph.runtime import AgentRuntimeError
 from app.intelligence.jd.corpus import CorpusValidationError
 from app.intelligence.resume.validation import ResumeValidationError
+from app.observability import request_id_var
 from app.services.resume_corrections import ResumeCorrectionError
+from app.services.workspace import WorkspaceError
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +33,20 @@ def register_error_handlers(application: FastAPI) -> None:
             content={"detail": str(exc), "code": "INVALID_CORRECTION"},
         )
 
+    @application.exception_handler(WorkspaceError)
+    async def workspace_error(_: Request, exc: WorkspaceError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.message, "code": exc.code},
+        )
+
+    @application.exception_handler(AgentRuntimeError)
+    async def agent_runtime_error(_: Request, exc: AgentRuntimeError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.message, "code": exc.code},
+        )
+
     @application.exception_handler(CorpusValidationError)
     async def corpus_validation_error(_: Request, exc: CorpusValidationError) -> JSONResponse:
         logger.exception("Job corpus validation failed", exc_info=exc)
@@ -38,5 +55,24 @@ def register_error_handlers(application: FastAPI) -> None:
             content={
                 "detail": "The job corpus is unavailable or invalid.",
                 "code": "CORPUS_UNAVAILABLE",
+            },
+        )
+
+    @application.exception_handler(Exception)
+    async def unhandled_error(request: Request, exc: Exception) -> JSONResponse:
+        # Full trace goes to the server log only; the client gets an ID to report.
+        request_id = getattr(request.state, "request_id", None) or request_id_var.get()
+        logger.exception(
+            "Unhandled error on %s %s request_id=%s",
+            request.method,
+            request.url.path,
+            request_id,
+        )
+        return JSONResponse(
+            status_code=500,
+            content={
+                "detail": "Something went wrong on our side. Please try again.",
+                "code": "INTERNAL_ERROR",
+                "request_id": request_id,
             },
         )

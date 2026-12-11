@@ -1,6 +1,10 @@
 import os
 
-# The API test suite must never depend on a live Atlas host. Production and
-# local `auto` mode still prefer Mongo; tests always use the memory demo store.
+# The API test suite must never depend on a live Atlas host or a live LLM. Production
+# and local `auto` mode still prefer Mongo and Gemini; tests pin deterministic backends.
 os.environ.setdefault("STORAGE_MODE", "memory")
 os.environ.setdefault("ENVIRONMENT", "test")
+os.environ.setdefault("AGENT_ROUTER", "rules")
+os.environ.setdefault("AGENT_LLM", "disabled")
+os.environ.setdefault("LANGCHAIN_TRACING_V2", "false")
+os.environ.setdefault("RETRIEVAL_MODE", "lexical")

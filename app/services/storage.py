@@ -1,11 +1,13 @@
 """Workspace storage boundary: Mongo in production, memory for demos and tests."""
 
+from copy import deepcopy
 from datetime import UTC, datetime
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from app.config import Settings
 from app.db.mongo import ping_mongo
+from app.db.repositories.artifact_repository import ArtifactKind, ArtifactRepository
 from app.db.repositories.report_repository import ReportRepository
 from app.db.repositories.resume_repository import ResumeRepository
 from app.schemas.api import ResumeBundle, ResumeRecord
@@ -32,6 +34,35 @@ class WorkspaceStore(Protocol):
 
     async def save_match(self, report: MatchReport) -> MatchReport: ...
 
+    async def get_ats(self, report_id: str) -> ATSReport | None: ...
+
+    async def get_match(self, report_id: str) -> MatchReport | None: ...
+
+    async def put_artifact(
+        self,
+        kind: ArtifactKind,
+        artifact_id: str,
+        payload: dict[str, Any],
+        *,
+        owner_id: str | None,
+        resume_id: str | None,
+    ) -> None: ...
+
+    async def get_artifact(self, kind: ArtifactKind, artifact_id: str) -> dict[str, Any] | None: ...
+
+    async def artifact_owner(self, kind: ArtifactKind, artifact_id: str) -> str | None: ...
+
+    async def list_artifacts(
+        self,
+        kind: ArtifactKind,
+        *,
+        owner_id: str | None = None,
+        resume_id: str | None = None,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]: ...
+
+    async def delete_artifact(self, kind: ArtifactKind, artifact_id: str) -> bool: ...
+
     async def close(self) -> None: ...
 
 
@@ -39,17 +70,26 @@ class MongoWorkspaceStore:
     backend: StorageBackend = "mongo"
     persistent = True
 
-    def __init__(self, resumes: ResumeRepository, reports: ReportRepository) -> None:
+    def __init__(
+        self,
+        resumes: ResumeRepository,
+        reports: ReportRepository,
+        artifacts: ArtifactRepository,
+    ) -> None:
         self.resumes = resumes
         self.reports = reports
+        self.artifacts = artifacts
 
     @classmethod
     def from_db(cls) -> "MongoWorkspaceStore":
-        return cls(ResumeRepository.from_db(), ReportRepository.from_db())
+        return cls(
+            ResumeRepository.from_db(), ReportRepository.from_db(), ArtifactRepository.from_db()
+        )
 
     async def initialize(self) -> None:
         await self.resumes.ensure_indexes()
         await self.reports.ensure_indexes()
+        await self.artifacts.ensure_indexes()
 
     async def create_resume(self, record: ResumeRecord, parse: ResumeParse) -> ResumeBundle:
         return await self.resumes.create(record, parse)
@@ -66,6 +106,42 @@ class MongoWorkspaceStore:
     async def save_match(self, report: MatchReport) -> MatchReport:
         return await self.reports.save_match(report)
 
+    async def get_ats(self, report_id: str) -> ATSReport | None:
+        return await self.reports.get_ats(report_id)
+
+    async def get_match(self, report_id: str) -> MatchReport | None:
+        return await self.reports.get_match(report_id)
+
+    async def put_artifact(
+        self,
+        kind: ArtifactKind,
+        artifact_id: str,
+        payload: dict[str, Any],
+        *,
+        owner_id: str | None,
+        resume_id: str | None,
+    ) -> None:
+        await self.artifacts.put(kind, artifact_id, payload, owner_id=owner_id, resume_id=resume_id)
+
+    async def get_artifact(self, kind: ArtifactKind, artifact_id: str) -> dict[str, Any] | None:
+        return await self.artifacts.get(kind, artifact_id)
+
+    async def artifact_owner(self, kind: ArtifactKind, artifact_id: str) -> str | None:
+        return await self.artifacts.owner_of(kind, artifact_id)
+
+    async def list_artifacts(
+        self,
+        kind: ArtifactKind,
+        *,
+        owner_id: str | None = None,
+        resume_id: str | None = None,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        return await self.artifacts.list(kind, owner_id=owner_id, resume_id=resume_id, limit=limit)
+
+    async def delete_artifact(self, kind: ArtifactKind, artifact_id: str) -> bool:
+        return await self.artifacts.delete(kind, artifact_id)
+
     async def close(self) -> None:
         return None
 
@@ -81,6 +157,11 @@ class MemoryWorkspaceStore:
         self._parses: dict[str, list[ResumeParse]] = {}
         self.ats_reports: list[ATSReport] = []
         self.match_reports: list[MatchReport] = []
+        # kind -> id -> (owner_id, resume_id, created order, payload)
+        self._artifacts: dict[ArtifactKind, dict[str, tuple[str | None, str | None, int, dict]]] = {
+            kind: {} for kind in ArtifactKind
+        }
+        self._artifact_seq = 0
 
     async def initialize(self) -> None:
         return None
@@ -119,6 +200,65 @@ class MemoryWorkspaceStore:
         saved = report.model_copy(update={"report_id": report_id}, deep=True)
         self.match_reports.append(saved)
         return saved
+
+    async def get_ats(self, report_id: str) -> ATSReport | None:
+        report = next(
+            (item for item in self.ats_reports if item.report_id == report_id),
+            None,
+        )
+        return report.model_copy(deep=True) if report is not None else None
+
+    async def get_match(self, report_id: str) -> MatchReport | None:
+        report = next(
+            (item for item in self.match_reports if item.report_id == report_id),
+            None,
+        )
+        return report.model_copy(deep=True) if report is not None else None
+
+    async def put_artifact(
+        self,
+        kind: ArtifactKind,
+        artifact_id: str,
+        payload: dict[str, Any],
+        *,
+        owner_id: str | None,
+        resume_id: str | None,
+    ) -> None:
+        existing = self._artifacts[kind].get(artifact_id)
+        if existing is None:
+            self._artifact_seq += 1
+            order = self._artifact_seq
+        else:
+            order = existing[2]
+        self._artifacts[kind][artifact_id] = (owner_id, resume_id, order, deepcopy(payload))
+
+    async def get_artifact(self, kind: ArtifactKind, artifact_id: str) -> dict[str, Any] | None:
+        item = self._artifacts[kind].get(artifact_id)
+        return deepcopy(item[3]) if item is not None else None
+
+    async def artifact_owner(self, kind: ArtifactKind, artifact_id: str) -> str | None:
+        item = self._artifacts[kind].get(artifact_id)
+        return item[0] if item is not None else None
+
+    async def list_artifacts(
+        self,
+        kind: ArtifactKind,
+        *,
+        owner_id: str | None = None,
+        resume_id: str | None = None,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        items = [
+            item
+            for item in self._artifacts[kind].values()
+            if (owner_id is None or item[0] == owner_id)
+            and (resume_id is None or item[1] == resume_id)
+        ]
+        items.sort(key=lambda item: -item[2])
+        return [deepcopy(item[3]) for item in items[:limit]]
+
+    async def delete_artifact(self, kind: ArtifactKind, artifact_id: str) -> bool:
+        return self._artifacts[kind].pop(artifact_id, None) is not None
 
     async def close(self) -> None:
         return None

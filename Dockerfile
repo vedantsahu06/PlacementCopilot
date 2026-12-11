@@ -13,7 +13,8 @@ COPY --from=ghcr.io/astral-sh/uv:0.11.17 /uv /uvx /bin/
 ENV PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
-    PATH="/app/.venv/bin:$PATH"
+    PATH="/app/.venv/bin:$PATH" \
+    CHROMA_PATH=/app/data/chroma
 
 WORKDIR /app
 
@@ -21,9 +22,21 @@ COPY pyproject.toml uv.lock readme.md ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY app ./app
+COPY scripts ./scripts
+# The skill taxonomy and JD corpus are read at runtime.
+COPY data/taxonomy ./data/taxonomy
+COPY data/jds ./data/jds
 RUN uv sync --frozen --no-dev
 
 COPY --from=web /app/web/dist ./web/dist
 
+# Run as an unprivileged user; only the Chroma directory is writable.
+RUN useradd --create-home --uid 10001 app \
+    && mkdir -p /app/data/chroma \
+    && chown -R app:app /app/data/chroma
+USER app
+
 EXPOSE 8000
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD python -c "import urllib.request,os; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\",\"8000\")}/health', timeout=4)"
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers"]
