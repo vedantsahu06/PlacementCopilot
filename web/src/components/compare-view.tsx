@@ -3,7 +3,7 @@ import { FileUp, Loader2, ScanSearch, Upload, X } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { Field, SectionHeading, TextArea, TextInput } from "@/components/form-controls";
-import { ErrorNote, FitReport } from "@/components/jobs-view";
+import { ErrorNote, FitReport, type InterviewTarget } from "@/components/jobs-view";
 import { SkillChip } from "@/components/skill-chip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,7 +18,15 @@ const READ_AS: Record<UploadedJD["read_as"], string> = {
   image: "Read from image by AI",
 };
 
-export function CompareView({ bundle, onUpload }: { bundle: ResumeBundle | null; onUpload: () => void }) {
+export function CompareView({
+  bundle,
+  onUpload,
+  onPrepare,
+}: {
+  bundle: ResumeBundle | null;
+  onUpload: () => void;
+  onPrepare?: (target: InterviewTarget) => void;
+}) {
   const [file, setFile] = useState<File | null>(null);
   const [text, setText] = useState("");
   const [company, setCompany] = useState("");
@@ -188,7 +196,7 @@ export function CompareView({ bundle, onUpload }: { bundle: ResumeBundle | null;
         </Card>
       ) : null}
 
-      {report ? <FitReport report={report} /> : null}
+      {report ? <FitReport report={report} onPrepare={onPrepare} /> : null}
     </div>
   );
 }

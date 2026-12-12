@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
-from app.api.deps import get_owner_id, get_workspace_store
+from app.api.deps import LLMBudget, get_owner_id, get_workspace_store
 from app.api.routes.jobs import optional_llm
 from app.intelligence.generation.llm import StructuredLLM
 from app.schemas.autopilot import AgentRunRequest
@@ -21,6 +21,7 @@ router = APIRouter(prefix="/autopilot", tags=["agents"])
     "/runs",
     response_class=StreamingResponse,
     responses={200: {"content": {"application/x-ndjson": {}}}},
+    dependencies=[LLMBudget],
 )
 async def run_agents(
     payload: AgentRunRequest,

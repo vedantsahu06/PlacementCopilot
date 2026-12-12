@@ -28,7 +28,7 @@ and its output is validated against those facts before anything is stored.
 | Roadmap | Budget-aware plan (weeks × hours) computed in code; Gemini fills topics, practice, and mini-projects. Draft → accepted → superseded. |
 | Mock interview | Questions grounded in the resume and gaps; answers graded on a fixed rubric (correctness, depth, clarity, examples). |
 | Copilot | Supervisor + 4 specialist agents (resume, job market, learning, interview), approval-gated actions, long-term memory. |
-| Accounts | Register/login (scrypt + JWT), per-user isolation of resumes, reports, artifacts, threads, and memory. |
+| Accounts | Sign-up/sign-in in the web app (scrypt, 30-min JWT + rotating httpOnly refresh cookie), per-user isolation of resumes, reports, artifacts, threads, and memory. |
 | Progress | Mark roadmap skills complete; progress against the accepted roadmap. |
 
 ## Architecture
@@ -36,10 +36,10 @@ and its output is validated against those facts before anything is stored.
 ```mermaid
 flowchart LR
     UI[React SPA] -->|REST + JWT| API[FastAPI]
-    API --> AUTH[Auth: scrypt + JWT]
+    API --> AUTH[Auth: scrypt + JWT<br/>refresh rotation · throttling]
+    API --> RL[Rate limits<br/>per IP · per user · LLM budget]
     API --> WS[Workspace service<br/>parse · ATS · match]
     API --> CAREER[Career service<br/>gap · roadmap · feedback · rewrites · interview]
-    API --> P2[Phase 2 graph<br/>rule/Gemini router + HITL corrections]
     API --> COP[Copilot runtime]
     COP --> SUP[Supervisor agent]
     SUP --> RA[resume_agent]
@@ -98,10 +98,22 @@ Key decisions:
 - Secrets come only from the environment; `.env` files are git- and docker-ignored.
 - Passwords: `hashlib.scrypt` with per-user salt and constant-time comparison. Login gives
   the same answer for unknown emails and wrong passwords.
-- JWT (HS256) with `exp`/`iat`/`iss` checks. Production refuses to start without
-  `JWT_SECRET`. An invalid token is rejected even when anonymous use is allowed.
-- Isolation: every resume, report, artifact, agent thread, copilot thread, and memory
-  profile is owner-scoped. "Not yours" and "doesn't exist" return the same 404.
+- JWT (HS256) with `exp`/`iat`/`iss`/`typ` checks; access tokens last 30 minutes. The
+  refresh token is an opaque, hashed, single-use httpOnly cookie (`SameSite=Strict`,
+  `Secure` in production) that rotates on every refresh; replaying a used one revokes
+  the whole session family. Logout revokes it. The web app keeps the access token in
+  memory only.
+- Login throttling per email and per IP; registration limit per IP.
+- Production refuses to start without a 32+ character `JWT_SECRET`, `AUTH_MODE=required`,
+  MongoDB storage, and `DEBUG=false`. It never falls back to in-memory storage.
+- Abuse and cost limits: per-IP request rate, per-user (or per-IP for anonymous) hourly
+  and daily budgets on every endpoint that calls Gemini, and a request-size cap.
+- Isolation: every resume, report, artifact, copilot thread, and memory profile is
+  owner-scoped, enforced in the workspace and career services (not just the routes).
+  Copilot tools take the user and resume only from server-side context, never from
+  model-chosen arguments. "Not yours" and "doesn't exist" return the same 404.
+- Concurrency: approvals, interview grading, and roadmap acceptance are compare-and-set
+  transitions, so concurrent or repeated requests apply once.
 - Uploads: type sniffing, size limit, page/character limits.
 - Prompt injection: resume text, postings, and candidate answers are wrapped in labelled
   tags with explicit "data, not instructions" rules. The routing eval includes injection
@@ -109,22 +121,26 @@ Key decisions:
 - Fabrication guards: rewrites cannot add numbers or skills; feedback drops unsupported
   claims; tool failures tell the agent not to improvise the result.
 - Errors: unknown exceptions return a generic 500 with a request ID; traces stay in server
-  logs. Logs never contain request bodies, tokens, or resume text.
+  logs. Logs never contain request bodies, tokens, or resume text, and every log line
+  passes a redaction filter (JWTs, bearer tokens, API keys, connection-string passwords,
+  email addresses) as a second line of defence.
+- Observability: `LOG_FORMAT=json` adds `event` and `fields` to each line. `/api/metrics`
+  exposes request, rate-limit, auth-failure, copilot, specialist, model-error and
+  parse-fallback counters with route-template labels only (no user IDs, no raw paths).
 
 ## API overview
 
 | Area | Endpoints |
 |---|---|
-| Auth | `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me` |
-| Resumes | `POST /api/resumes`, `GET/PATCH /api/resumes/{id}` |
+| Auth | `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/refresh`, `POST /api/auth/logout`, `GET /api/auth/me` |
+| Resumes | `GET /api/resumes` (your history), `POST /api/resumes`, `GET/PATCH /api/resumes/{id}` |
 | Scoring | `POST /api/ats/score`, `POST /api/match`, `GET /api/ats/reports/{id}`, `GET /api/match/reports/{id}` |
 | Jobs | `POST /api/jobs/search` (live), `POST /api/jobs/fit` (hybrid ATS), `GET /api/jobs/fit/{id}`, `GET /api/jobs/{jd_id}` |
 | Market | `GET /api/roles`, `GET /api/roles/{family}/jobs`, `GET /api/roles/{family}/insights`, `POST /api/jds/search` |
-| Career | `POST /api/skill-gaps`, `POST /api/roadmaps`, `POST /api/roadmaps/{id}/status`, `POST /api/feedback`, `POST /api/improvements`, `POST /api/improvements/{id}/decision`, `POST /api/interviews`, `POST /api/interviews/{id}/answers` (+ GETs) |
+| Career | `POST /api/skill-gaps`, `POST /api/roadmaps`, `POST /api/roadmaps/{id}/status`, `POST /api/feedback`, `POST /api/improvements`, `POST /api/improvements/{id}/decision`, `POST /api/interviews` (by role, or `jd_id` for one posting), `GET /api/interviews` (history), `POST /api/interviews/{id}/answers` (+ GETs) |
 | Copilot | `POST /api/copilot/chat`, `POST /api/copilot/threads/{id}/decisions`, `GET /api/copilot/threads/{id}` |
 | Progress | `GET /api/progress`, `POST /api/progress/update`, `GET/DELETE /api/memory` |
-| Phase 2 agent | `POST /api/agent/runs`, `POST /api/agent/threads/{id}/resume`, `GET /api/agent/threads/{id}` |
-| System | `GET /health`, `GET /api/ready` |
+| System | `GET /health`, `GET /api/ready`, `GET /api/usage` (your AI allowance), `GET /api/metrics` (Prometheus; needs `METRICS_TOKEN` in production) |
 
 Interactive docs: `/docs`.
 
@@ -159,8 +175,10 @@ index is rebuilt at startup when empty (a few embedding calls).
 > **Chroma Cloud** stopped accepting writes on 2026-12-07 and shuts down on 2026-12-22.
 > The default is now an embedded local Chroma (`CHROMA_MODE=local`).
 
-Important settings (see `.env.example`): `STORAGE_MODE`, `AUTH_MODE` (`optional` lets
-anonymous demo use continue; `required` forces sign-in), `AGENT_LLM`, `COPILOT_MODE`
+Important settings (see `.env.example`): `STORAGE_MODE`, `AUTH_MODE` (`required`
+forces sign-in and is the only mode production accepts; `optional` allows anonymous use
+for local development), the rate limits (`API_REQUESTS_PER_MINUTE`,
+`LLM_REQUESTS_PER_HOUR`/`_PER_DAY`, `LOGIN_MAX_FAILURES`, `MAX_REQUEST_BYTES`), `AGENT_LLM`, `COPILOT_MODE`
 (`multi`/`single`), `RETRIEVAL_MODE`, `LOG_FORMAT` (`json` in production),
 `LANGCHAIN_TRACING_V2` + `LANGCHAIN_API_KEY` for LangSmith traces.
 
@@ -169,8 +187,19 @@ anonymous demo use continue; `required` forces sign-in), `AGENT_LLM`, `COPILOT_M
 ```bash
 uv run pytest                     # offline: memory storage, fake LLMs, scripted agents
 uv run ruff check app scripts tests && uv run ruff format --check app scripts tests
-uv run mypy app scripts
+uv run mypy app
+uv run python -m scripts.bench_parser   # parser benchmark table (synthetic corpus)
+
+# Mongo paths (CAS, refresh-token consume, rate-limit counters) against a DISPOSABLE server:
+TEST_MONGODB_URI=mongodb://localhost:27017 uv run pytest tests/test_mongo_integration.py
+
+cd web
+npm test          # Vitest: session renewal, single-flight refresh, sign-in form
+npm run build && npm run e2e   # Playwright: real backend (memory storage, auth required)
 ```
+
+CI (`.github/workflows/ci.yml`) runs all of the above on every pull request, with a
+`mongo:7` service for the integration tests.
 
 The test suite needs no network. Agents are tested with a scripted tool-calling chat model
 (delegation, approvals, rejection, thread isolation, memory, loop limits, fallback, quota
@@ -183,7 +212,6 @@ Live checks (use real quota):
 | `scripts.smoke_jsearch` | live job search with your JSearch key (1 request) |
 | `scripts.smoke_copilot` | 6-turn multi-agent conversation incl. an approval that is rejected |
 | `scripts.smoke_career` | gap → feedback → roadmap → rewrites → interview → evaluation |
-| `scripts.smoke_agent` | Phase 2 graph with Mongo checkpoints and a HITL correction |
 | `scripts.eval_retrieval` | hit@1 / P@5 / MRR on 24 labelled queries |
 | `scripts.eval_copilot_routing` | first-tool accuracy of the supervisor |
 
@@ -193,9 +221,8 @@ Latest recorded results are in [docs/phases/phase-2-6.md](docs/phases/phase-2-6.
 
 ```text
 app/
-  api/routes/        auth, resumes, scoring, roles, career, copilot, progress, agent, health
-  copilot/           supervisor + specialists, tools, runtime (HITL, threads)
-  graph/             Phase 2 supervisor graph, router, checkpointing
+  api/routes/        auth, resumes, scoring, roles, career, jobs, copilot, autopilot, progress, health
+  copilot/           supervisor + specialists, tools, runtime (HITL, threads), checkpointing
   intelligence/      taxonomy, parser, JD retrieval, scoring, skill gap, generation
   schemas/           Pydantic contracts
   services/          workspace, career, auth, memory, retrieval, storage, Gemini, Chroma
@@ -210,7 +237,7 @@ web/                 React workspace (Phase 1 flow)
 
 - The web app runs every agent right after upload (Career agents screen) and pre-fills
   the live jobs, roadmap and mock interview screens with the results; copilot chat is
-  for follow-up questions. Login and progress tracking are API-only for now.
+  for follow-up questions. Progress tracking is API-only for now.
 - JSearch's request/response format was implemented from third-party documentation of
   the API; run `scripts.smoke_jsearch` once with your key to confirm it.
 - No learning-resources tool: the app cannot verify URLs, and the brief forbids inventing

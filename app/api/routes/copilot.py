@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from app.api.deps import get_owner_id
+from app.api.deps import LLMBudget, get_owner_id
 from app.copilot.runtime import CopilotRuntime
 from app.schemas.copilot import (
     CopilotChatRequest,
@@ -31,12 +31,14 @@ def get_copilot(request: Request) -> CopilotRuntime:
 Copilot = Annotated[CopilotRuntime, Depends(get_copilot)]
 
 
-@router.post("/copilot/chat", response_model=CopilotTurn)
+@router.post("/copilot/chat", response_model=CopilotTurn, dependencies=[LLMBudget])
 async def chat(payload: CopilotChatRequest, copilot: Copilot, owner: Owner) -> CopilotTurn:
     return await copilot.chat(payload, owner)
 
 
-@router.post("/copilot/threads/{thread_id}/decisions", response_model=CopilotTurn)
+@router.post(
+    "/copilot/threads/{thread_id}/decisions", response_model=CopilotTurn, dependencies=[LLMBudget]
+)
 async def decide(
     thread_id: str, payload: CopilotResumeRequest, copilot: Copilot, owner: Owner
 ) -> CopilotTurn:

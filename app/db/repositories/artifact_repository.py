@@ -44,7 +44,9 @@ ID_PREFIX: dict[ArtifactKind, str] = {
     ArtifactKind.UPLOADED_JD: "jdu",
 }
 
-_INTERNAL = {"_id", "_kind", "_owner_id", "_resume_id", "_created_at", "_updated_at"}
+# `_rev` counts writes. State transitions use it for compare-and-set: a write that was
+# computed from revision N lands only if the document is still at N.
+_INTERNAL = {"_id", "_kind", "_owner_id", "_resume_id", "_created_at", "_updated_at", "_rev"}
 
 
 class ArtifactRepository:
@@ -90,9 +92,44 @@ class ArtifactRepository:
         }
         await self._collection(kind).update_one(
             {"_id": artifact_id},
-            {"$set": document, "$setOnInsert": {"_created_at": now}},
+            {"$set": document, "$setOnInsert": {"_created_at": now}, "$inc": {"_rev": 1}},
             upsert=True,
         )
+
+    async def get_versioned(
+        self, kind: ArtifactKind, artifact_id: str
+    ) -> tuple[dict[str, Any], str | None, int] | None:
+        """Payload, owner and revision (documents written before revisions read as 0)."""
+
+        document = await self._collection(kind).find_one({"_id": artifact_id})
+        if document is None:
+            return None
+        return _public(document), document.get("_owner_id"), int(document.get("_rev") or 0)
+
+    async def replace_if(
+        self,
+        kind: ArtifactKind,
+        artifact_id: str,
+        payload: dict[str, Any],
+        *,
+        owner_id: str | None,
+        expected_rev: int,
+    ) -> bool:
+        """Atomically write ``payload`` if the artifact is still at ``expected_rev``."""
+
+        # `$in: [0, None]` also matches documents that have no `_rev` field yet.
+        rev_filter: Any = expected_rev if expected_rev else {"$in": [0, None]}
+        result = await self._collection(kind).update_one(
+            {"_id": artifact_id, "_owner_id": owner_id, "_rev": rev_filter},
+            {
+                "$set": {
+                    **payload,
+                    "_updated_at": datetime.now(UTC),
+                    "_rev": expected_rev + 1,
+                }
+            },
+        )
+        return bool(result.matched_count)
 
     async def get(self, kind: ArtifactKind, artifact_id: str) -> dict[str, Any] | None:
         document = await self._collection(kind).find_one({"_id": artifact_id})
@@ -110,13 +147,12 @@ class ArtifactRepository:
         self,
         kind: ArtifactKind,
         *,
-        owner_id: str | None = None,
+        owner_id: str | None,
         resume_id: str | None = None,
         limit: int = 20,
     ) -> list[dict[str, Any]]:
-        query: dict[str, Any] = {}
-        if owner_id is not None:
-            query["_owner_id"] = owner_id
+        # Owner always filters: None is the anonymous owner, never "any owner".
+        query: dict[str, Any] = {"_owner_id": owner_id}
         if resume_id is not None:
             query["_resume_id"] = resume_id
         cursor = self._collection(kind).find(query).sort("_created_at", DESCENDING).limit(limit)

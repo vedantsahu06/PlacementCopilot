@@ -44,6 +44,34 @@ class ResumeBundle(SchemaModel):
     parse_version: int = Field(ge=1)
 
 
+class ResumeListItem(SchemaModel):
+    """A resume in the owner's history: metadata only, no text or parse body."""
+
+    resume_id: str
+    filename: str
+    file_type: FileType
+    parse_version: int
+    candidate_name: str | None = None
+    skill_count: int = 0
+    needs_review: bool = False
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_bundle(cls, bundle: ResumeBundle) -> "ResumeListItem":
+        return cls(
+            resume_id=bundle.resume.resume_id,
+            filename=bundle.resume.filename,
+            file_type=bundle.resume.file_type,
+            parse_version=bundle.parse_version,
+            candidate_name=bundle.parse.contact.name,
+            skill_count=len(bundle.parse.skills),
+            needs_review=bundle.parse.needs_review,
+            created_at=bundle.resume.created_at,
+            updated_at=bundle.resume.updated_at,
+        )
+
+
 class ResumeCorrections(SchemaModel):
     """Partial manual corrections. Only supplied fields are applied."""
 

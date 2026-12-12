@@ -16,6 +16,7 @@ from app.services import career
 from app.services.career import CareerInputError, LLMUnavailableError
 from app.services.company_boards import CompanyBoards
 from app.services.live_jobs import LiveJobService, MemoryLiveJobStore, configure_live_jobs
+from app.services.storage import MemoryWorkspaceStore
 from app.services.workspace import JobNotFoundError
 from tests.agent_helpers import DOCX_MIME, RESUME_TEXT, stored_resume
 from tests.file_factories import make_docx
@@ -162,3 +163,15 @@ def test_upload_endpoint_validates_and_returns_an_id() -> None:
             "/api/jobs/fit", json={"resume_id": resume, "jd_id": uploaded.json()["jd_id"]}
         )
         assert fit.status_code == 200 and fit.json()["job"]["source"] == "uploaded"
+
+
+async def test_uploaded_jd_is_indexed_under_its_owner(monkeypatch) -> None:
+    indexed: list[tuple[list[str], str]] = []
+
+    async def fake_index(jobs, *, owner, expires_ts=None):
+        indexed.append(([job.id for job in jobs], owner))
+        return len(jobs)
+
+    monkeypatch.setattr(career, "index_postings", fake_index)
+    uploaded = await career.upload_jd(MemoryWorkspaceStore(), None, owner_id="user_a", text=JD_TEXT)
+    assert indexed == [([uploaded.jd_id], "u:user_a")]

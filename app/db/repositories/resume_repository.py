@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from pymongo import ASCENDING, DESCENDING
+from pymongo.errors import DuplicateKeyError
 
 from app.db.mongo import get_db
 from app.schemas.api import ResumeBundle, ResumeRecord
@@ -32,6 +33,10 @@ class ResumeRepository:
             [("created_at", DESCENDING)],
             name="ix_resume_created_at",
         )
+        await self.resumes.create_index(
+            [("owner_id", ASCENDING), ("created_at", DESCENDING)],
+            name="ix_resume_owner_created",
+        )
         await self.parses.create_index(
             [("resume_id", ASCENDING), ("version", DESCENDING)],
             unique=True,
@@ -56,17 +61,40 @@ class ResumeRepository:
             return None
         return _to_bundle(resume_document, parse_document)
 
+    async def list_for_owner(self, owner_id: str, *, limit: int = 50) -> list[ResumeBundle]:
+        cursor = (
+            self.resumes.find({"owner_id": owner_id}).sort("created_at", DESCENDING).limit(limit)
+        )
+        bundles: list[ResumeBundle] = []
+        async for resume_document in cursor:
+            parse_document = await self.parses.find_one(
+                {"resume_id": resume_document["_id"]},
+                sort=[("version", DESCENDING)],
+            )
+            if parse_document is not None:
+                bundles.append(_to_bundle(resume_document, parse_document))
+        return bundles
+
     async def add_parse(self, resume_id: str, parse: ResumeParse) -> ResumeBundle | None:
         resume_document = await self.resumes.find_one({"_id": resume_id})
         if resume_document is None:
             return None
-        latest = await self.parses.find_one(
-            {"resume_id": resume_id},
-            sort=[("version", DESCENDING)],
-        )
-        next_version = int(latest["version"]) + 1 if latest else 1
         parse = parse.model_copy(update={"resume_id": resume_id})
-        await self.parses.insert_one(_parse_document(resume_id, next_version, parse))
+        # Two concurrent corrections can read the same latest version. The parse `_id`
+        # (and the unique (resume_id, version) index) make the second insert fail
+        # instead of overwriting, and it retries with the next version.
+        for attempt in range(_ADD_PARSE_ATTEMPTS):
+            latest = await self.parses.find_one(
+                {"resume_id": resume_id},
+                sort=[("version", DESCENDING)],
+            )
+            next_version = int(latest["version"]) + 1 if latest else 1
+            try:
+                await self.parses.insert_one(_parse_document(resume_id, next_version, parse))
+                break
+            except DuplicateKeyError:
+                if attempt == _ADD_PARSE_ATTEMPTS - 1:
+                    raise
 
         updated_at = datetime.now(UTC)
         await self.resumes.update_one(
@@ -83,6 +111,9 @@ class ResumeRepository:
                 "parse": parse.model_dump(mode="json"),
             },
         )
+
+
+_ADD_PARSE_ATTEMPTS = 5
 
 
 def _resume_document(record: ResumeRecord) -> dict[str, Any]:

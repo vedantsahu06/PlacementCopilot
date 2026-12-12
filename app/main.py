@@ -4,20 +4,21 @@ import logging
 from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.errors import register_error_handlers
+from app.api.limits import RequestLimitsMiddleware
 from app.api.routes import (
-    agent,
     auth,
     autopilot,
     career,
     copilot,
     health,
     jobs,
+    ops,
     progress,
     resumes,
     roles,
@@ -26,10 +27,17 @@ from app.api.routes import (
 from app.config import Settings, configure_tracing, get_settings
 from app.copilot.runtime import build_copilot_runtime
 from app.db.mongo import close_mongo
-from app.graph.runtime import build_agent_runtime
 from app.intelligence.generation.llm import GeminiStructuredLLM
 from app.observability import RequestContextMiddleware, configure_logging
-from app.services.auth import MemoryUserStore, MongoUserStore, TokenService, UserStore
+from app.services.auth import (
+    MemoryRefreshStore,
+    MemoryUserStore,
+    MongoRefreshStore,
+    MongoUserStore,
+    RefreshStore,
+    TokenService,
+    UserStore,
+)
 from app.services.live_jobs import (
     LiveJobService,
     LiveJobStore,
@@ -38,6 +46,7 @@ from app.services.live_jobs import (
     configure_live_jobs,
 )
 from app.services.memory import open_user_memory
+from app.services.rate_limit import MemoryRateLimiter, MongoRateLimiter, RateLimiter
 from app.services.storage import build_workspace_store
 
 logger = logging.getLogger(__name__)
@@ -48,13 +57,23 @@ WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     settings = get_settings()
+    problems = settings.production_problems()
+    if problems:
+        raise RuntimeError("Refusing to start in production: " + "; ".join(problems))
     configure_tracing()
     store = await build_workspace_store(settings)
     application.state.workspace_store = store
-    users: UserStore = MongoUserStore.from_db() if store.backend == "mongo" else MemoryUserStore()
+    mongo = store.backend == "mongo"
+    users: UserStore = MongoUserStore.from_db() if mongo else MemoryUserStore()
     await users.initialize()
     application.state.users = users
     application.state.tokens = TokenService.from_settings(settings)
+    refresh_tokens: RefreshStore = MongoRefreshStore.from_db() if mongo else MemoryRefreshStore()
+    await refresh_tokens.initialize()
+    application.state.refresh_tokens = refresh_tokens
+    limiter: RateLimiter = MongoRateLimiter.from_db() if mongo else MemoryRateLimiter()
+    await limiter.initialize()
+    application.state.rate_limiter = limiter
     live_store: LiveJobStore = (
         MongoLiveJobStore.from_db() if store.backend == "mongo" else MemoryLiveJobStore()
     )
@@ -64,8 +83,6 @@ async def lifespan(application: FastAPI):
         await _ensure_jd_index(settings)
     llm = GeminiStructuredLLM() if settings.llm_enabled else None
     application.state.llm = llm
-    runtime = build_agent_runtime(settings, store)
-    application.state.agent_runtime = runtime
     memory_stack = ExitStack()
     memory = open_user_memory(settings, store.backend, memory_stack)
     application.state.memory = memory
@@ -74,13 +91,12 @@ async def lifespan(application: FastAPI):
     )
     application.state.copilot = copilot_runtime
     logger.info(
-        "Starting %s (env=%s, storage=%s, checkpoints=%s, router=%s, chroma=%s, gemini=%s, "
-        "live_jobs=%s)",
+        "Starting %s (env=%s, storage=%s, auth=%s, copilot=%s, chroma=%s, gemini=%s, live_jobs=%s)",
         settings.app_name,
         settings.environment,
         store.backend,
-        runtime.checkpoint_backend,
-        runtime.router_backend,
+        settings.effective_auth_mode,
+        settings.copilot_mode if copilot_runtime is not None else "disabled",
         settings.has_chroma,
         settings.has_gemini,
         settings.has_live_jobs,
@@ -90,16 +106,17 @@ async def lifespan(application: FastAPI):
     finally:
         if copilot_runtime is not None:
             copilot_runtime.close()
-        runtime.close()
         memory_stack.close()
         await store.close()
         await close_mongo()
 
 
 async def _ensure_jd_index(settings: Settings) -> None:
-    """Embed the JD corpus if semantic retrieval is on and the collection is empty.
+    """Bring the corpus vectors in line with the corpus at startup.
 
-    Failures are logged and retrieval falls back to lexical search; the API still starts.
+    Incremental: unchanged postings are not re-embedded (only relabelled if the
+    metadata format changed), so a restart with a persistent index costs no embedding
+    calls. Failures are logged and retrieval falls back to lexical search.
     """
 
     if settings.retrieval_mode != "semantic" or not settings.has_chroma or not settings.has_gemini:
@@ -111,11 +128,14 @@ async def _ensure_jd_index(settings: Settings) -> None:
     from app.services.retrieval import get_embedder, get_jd_collection
 
     def run() -> None:
-        collection = get_jd_collection()
-        if collection.count() > 0:
-            return
-        report = sync_index(collection, load_corpus(), get_embedder())
-        logger.info("jd_index.startup_sync added=%s", report.added)
+        report = sync_index(get_jd_collection(), load_corpus(), get_embedder())
+        logger.info(
+            "jd_index.startup_sync added=%s updated=%s unchanged=%s deleted=%s",
+            report.added,
+            report.updated,
+            report.unchanged,
+            report.deleted,
+        )
 
     try:
         await asyncio.to_thread(run)
@@ -152,10 +172,11 @@ def create_app() -> FastAPI:
     application.include_router(career.router, prefix="/api")
     application.include_router(jobs.router, prefix="/api")
     application.include_router(autopilot.router, prefix="/api")
-    application.include_router(agent.router, prefix="/api")
     application.include_router(copilot.router, prefix="/api")
     application.include_router(progress.router, prefix="/api")
-    # Outermost, so the request ID covers CORS and error handling too.
+    application.include_router(ops.router, prefix="/api")
+    application.add_middleware(RequestLimitsMiddleware)
+    # Outermost, so the request ID covers CORS, limits, and error handling too.
     application.add_middleware(RequestContextMiddleware)
     register_error_handlers(application)
 
@@ -166,6 +187,9 @@ def create_app() -> FastAPI:
 
         @application.get("/{full_path:path}", include_in_schema=False)
         async def serve_spa(full_path: str) -> FileResponse:
+            if full_path == "api" or full_path.startswith("api/"):
+                # An unknown API path is a JSON 404, not the web app's index page.
+                raise HTTPException(status_code=404, detail="Not found.")
             candidate = (WEB_DIST / full_path).resolve()
             if candidate.is_file() and WEB_DIST in candidate.parents:
                 return FileResponse(candidate)

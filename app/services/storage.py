@@ -31,6 +31,8 @@ class WorkspaceStore(Protocol):
 
     async def get_resume(self, resume_id: str) -> ResumeBundle | None: ...
 
+    async def list_resumes(self, owner_id: str, *, limit: int = 50) -> list[ResumeBundle]: ...
+
     async def add_parse(self, resume_id: str, parse: ResumeParse) -> ResumeBundle | None: ...
 
     async def save_ats(self, report: ATSReport) -> ATSReport: ...
@@ -55,11 +57,29 @@ class WorkspaceStore(Protocol):
 
     async def artifact_owner(self, kind: ArtifactKind, artifact_id: str) -> str | None: ...
 
+    async def get_artifact_versioned(
+        self, kind: ArtifactKind, artifact_id: str
+    ) -> tuple[dict[str, Any], str | None, int] | None:
+        """Payload, owner and revision, for a later `replace_artifact_if`."""
+        ...
+
+    async def replace_artifact_if(
+        self,
+        kind: ArtifactKind,
+        artifact_id: str,
+        payload: dict[str, Any],
+        *,
+        owner_id: str | None,
+        expected_rev: int,
+    ) -> bool:
+        """Compare-and-set: write only if the artifact is still at ``expected_rev``."""
+        ...
+
     async def list_artifacts(
         self,
         kind: ArtifactKind,
         *,
-        owner_id: str | None = None,
+        owner_id: str | None,
         resume_id: str | None = None,
         limit: int = 20,
     ) -> list[dict[str, Any]]: ...
@@ -100,6 +120,9 @@ class MongoWorkspaceStore:
     async def get_resume(self, resume_id: str) -> ResumeBundle | None:
         return await self.resumes.get(resume_id)
 
+    async def list_resumes(self, owner_id: str, *, limit: int = 50) -> list[ResumeBundle]:
+        return await self.resumes.list_for_owner(owner_id, limit=limit)
+
     async def add_parse(self, resume_id: str, parse: ResumeParse) -> ResumeBundle | None:
         return await self.resumes.add_parse(resume_id, parse)
 
@@ -132,11 +155,29 @@ class MongoWorkspaceStore:
     async def artifact_owner(self, kind: ArtifactKind, artifact_id: str) -> str | None:
         return await self.artifacts.owner_of(kind, artifact_id)
 
+    async def get_artifact_versioned(
+        self, kind: ArtifactKind, artifact_id: str
+    ) -> tuple[dict[str, Any], str | None, int] | None:
+        return await self.artifacts.get_versioned(kind, artifact_id)
+
+    async def replace_artifact_if(
+        self,
+        kind: ArtifactKind,
+        artifact_id: str,
+        payload: dict[str, Any],
+        *,
+        owner_id: str | None,
+        expected_rev: int,
+    ) -> bool:
+        return await self.artifacts.replace_if(
+            kind, artifact_id, payload, owner_id=owner_id, expected_rev=expected_rev
+        )
+
     async def list_artifacts(
         self,
         kind: ArtifactKind,
         *,
-        owner_id: str | None = None,
+        owner_id: str | None,
         resume_id: str | None = None,
         limit: int = 20,
     ) -> list[dict[str, Any]]:
@@ -164,6 +205,8 @@ class MemoryWorkspaceStore:
         self._artifacts: dict[ArtifactKind, dict[str, tuple[str | None, str | None, int, dict]]] = {
             kind: {} for kind in ArtifactKind
         }
+        # kind -> id -> revision (writes so far)
+        self._revs: dict[ArtifactKind, dict[str, int]] = {kind: {} for kind in ArtifactKind}
         self._artifact_seq = 0
 
     async def initialize(self) -> None:
@@ -181,6 +224,11 @@ class MemoryWorkspaceStore:
         if resume_id not in self._resumes:
             return None
         return self._bundle(resume_id)
+
+    async def list_resumes(self, owner_id: str, *, limit: int = 50) -> list[ResumeBundle]:
+        owned = [r for r in self._resumes.values() if r.owner_id == owner_id]
+        owned.sort(key=lambda r: r.created_at, reverse=True)
+        return [self._bundle(r.resume_id) for r in owned[:limit]]
 
     async def add_parse(self, resume_id: str, parse: ResumeParse) -> ResumeBundle | None:
         if resume_id not in self._resumes:
@@ -234,6 +282,7 @@ class MemoryWorkspaceStore:
         else:
             order = existing[2]
         self._artifacts[kind][artifact_id] = (owner_id, resume_id, order, deepcopy(payload))
+        self._revs[kind][artifact_id] = self._revs[kind].get(artifact_id, 0) + 1
 
     async def get_artifact(self, kind: ArtifactKind, artifact_id: str) -> dict[str, Any] | None:
         item = self._artifacts[kind].get(artifact_id)
@@ -243,24 +292,52 @@ class MemoryWorkspaceStore:
         item = self._artifacts[kind].get(artifact_id)
         return item[0] if item is not None else None
 
+    async def get_artifact_versioned(
+        self, kind: ArtifactKind, artifact_id: str
+    ) -> tuple[dict[str, Any], str | None, int] | None:
+        item = self._artifacts[kind].get(artifact_id)
+        if item is None:
+            return None
+        return deepcopy(item[3]), item[0], self._revs[kind].get(artifact_id, 0)
+
+    async def replace_artifact_if(
+        self,
+        kind: ArtifactKind,
+        artifact_id: str,
+        payload: dict[str, Any],
+        *,
+        owner_id: str | None,
+        expected_rev: int,
+    ) -> bool:
+        # No await between the check and the write, so this is atomic on the event loop.
+        item = self._artifacts[kind].get(artifact_id)
+        if item is None or item[0] != owner_id:
+            return False
+        if self._revs[kind].get(artifact_id, 0) != expected_rev:
+            return False
+        self._artifacts[kind][artifact_id] = (item[0], item[1], item[2], deepcopy(payload))
+        self._revs[kind][artifact_id] = expected_rev + 1
+        return True
+
     async def list_artifacts(
         self,
         kind: ArtifactKind,
         *,
-        owner_id: str | None = None,
+        owner_id: str | None,
         resume_id: str | None = None,
         limit: int = 20,
     ) -> list[dict[str, Any]]:
         items = [
             item
             for item in self._artifacts[kind].values()
-            if (owner_id is None or item[0] == owner_id)
-            and (resume_id is None or item[1] == resume_id)
+            # Owner always filters: None is the anonymous owner, never "any owner".
+            if item[0] == owner_id and (resume_id is None or item[1] == resume_id)
         ]
         items.sort(key=lambda item: -item[2])
         return [deepcopy(item[3]) for item in items[:limit]]
 
     async def delete_artifact(self, kind: ArtifactKind, artifact_id: str) -> bool:
+        self._revs[kind].pop(artifact_id, None)
         return self._artifacts[kind].pop(artifact_id, None) is not None
 
     async def close(self) -> None:

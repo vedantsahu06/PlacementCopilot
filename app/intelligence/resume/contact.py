@@ -55,7 +55,7 @@ def _first_phone(lines: list[str]) -> str | None:
 
 
 def _name(lines: list[str], email: str | None, phone: str | None) -> str | None:
-    for line in lines[:10]:
+    for line in _name_candidates(lines[:10]):
         if email and email in line:
             continue
         if phone and phone in line:
@@ -89,6 +89,20 @@ def _name(lines: list[str], email: str | None, phone: str | None) -> str | None:
             return cleaned.title()
         return cleaned
     return None
+
+
+def _name_candidates(lines: list[str]) -> list[str]:
+    """Whole lines, but for "Name | email | phone" header lines, the first segment."""
+
+    candidates: list[str] = []
+    for line in lines:
+        segments = [part.strip() for part in re.split(r"\s[|·•]\s|[|·•]", line)]
+        segments = [part for part in segments if part]
+        if len(segments) > 1:
+            candidates.append(segments[0])
+        else:
+            candidates.append(line)
+    return candidates
 
 
 def _location(lines: list[str]) -> str | None:

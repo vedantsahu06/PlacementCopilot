@@ -92,7 +92,7 @@ async def main(turns: int) -> None:
                 OWNER,
             )
             show("after reject", done, time.perf_counter() - started)
-        after = await workspace.get_resume_bundle(store, bundle.resume.resume_id)
+        after = await workspace.get_resume_bundle(store, bundle.resume.resume_id, owner_id=OWNER)
         print("\nresume parse version after reject:", after.parse_version)
         print("memory:", (await runtime.memory.get(OWNER)).prompt_summary())
     finally:

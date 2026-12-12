@@ -9,6 +9,7 @@ import {
   Search,
   Sparkles,
   Upload,
+  MessagesSquare,
 } from "lucide-react";
 import { useState } from "react";
 
@@ -37,10 +38,13 @@ export function JobsView({
   roles,
   onUpload,
   initial,
+  onPrepare,
 }: {
   bundle: ResumeBundle | null;
   roles: RoleSummary[];
   onUpload: () => void;
+  /** Start a mock interview aimed at one posting. */
+  onPrepare?: (target: InterviewTarget) => void;
   /** Results from the career agents run, shown until the user searches again. */
   initial?: { search: JobSearchResult; fits: JobFitReport[]; selectedId?: string };
 }) {
@@ -224,7 +228,7 @@ export function JobsView({
             ) : fit.error ? (
               <ErrorNote message={readableError(fit.error)} />
             ) : report ? (
-              <FitReport report={report} />
+              <FitReport report={report} onPrepare={onPrepare} />
             ) : null}
           </div>
         </div>
@@ -233,7 +237,18 @@ export function JobsView({
   );
 }
 
-export function FitReport({ report }: { report: JobFitReport }) {
+export interface InterviewTarget {
+  jdId: string;
+  label: string;
+}
+
+export function FitReport({
+  report,
+  onPrepare,
+}: {
+  report: JobFitReport;
+  onPrepare?: (target: InterviewTarget) => void;
+}) {
   const { job, ats, match, review } = report;
   const applyUrl = job.apply_url || job.source_url || undefined;
   return (
@@ -257,6 +272,16 @@ export function FitReport({ report }: { report: JobFitReport }) {
             </a>
           ) : null}
         </div>
+        {onPrepare ? (
+          <Button
+            size="sm"
+            variant="outline"
+            className="mt-3"
+            onClick={() => onPrepare({ jdId: job.id, label: `${job.role} at ${job.company}` })}
+          >
+            <MessagesSquare /> Prepare an interview for this job
+          </Button>
+        ) : null}
         <div className="mt-6 flex flex-wrap justify-around gap-6">
           <ScoreRing score={ats.total_score} label="ATS score" size={128} />
           <ScoreRing score={match.total_score} label="Match" size={128} />

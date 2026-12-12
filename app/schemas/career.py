@@ -7,6 +7,7 @@ draft. Gemini never sets IDs, scores, ordering, durations, or skill membership.
 
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import Field, field_validator
 
@@ -35,6 +36,12 @@ class RoadmapDraft(SchemaModel):
     items: list[RoadmapItemDraft] = Field(default_factory=list)
 
 
+class LearningResource(SchemaModel):
+    title: NonEmptyStr
+    url: NonEmptyStr = Field(pattern=r"^https://")
+    kind: Literal["docs", "tutorial", "guide", "book", "course", "reference"] = "docs"
+
+
 class RoadmapItem(RoadmapItemDraft):
     name: NonEmptyStr
     order: int = Field(ge=1)
@@ -43,6 +50,8 @@ class RoadmapItem(RoadmapItemDraft):
     hours: float = Field(gt=0)
     reason: NonEmptyStr
     builds_on: list[str] = Field(default_factory=list)
+    # Curated links (never model-written); empty when none are curated for the skill.
+    resources: list[LearningResource] = Field(default_factory=list)
 
 
 class Milestone(SchemaModel):
@@ -73,6 +82,8 @@ class Roadmap(SchemaModel):
     status: RoadmapStatus = RoadmapStatus.DRAFT
     version: int = Field(default=1, ge=1)
     generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    # Set when accepted; when two acceptances race, the later one is the one kept.
+    accepted_at: datetime | None = None
 
 
 # --- interview ---------------------------------------------------------------------
@@ -149,6 +160,9 @@ class InterviewSession(SchemaModel):
     questions: list[InterviewQuestion] = Field(default_factory=list)
     evaluations: list[AnswerEvaluation] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    # Set when the interview prepares for one specific posting.
+    jd_id: str | None = None
+    target_label: str | None = None
 
     @property
     def average_score(self) -> float | None:
@@ -159,6 +173,36 @@ class InterviewSession(SchemaModel):
     def next_question(self) -> InterviewQuestion | None:
         answered = {item.question_id for item in self.evaluations}
         return next((q for q in self.questions if q.question_id not in answered), None)
+
+
+class InterviewSummary(SchemaModel):
+    """One past interview, for history lists."""
+
+    session_id: str
+    resume_id: str
+    role_family: RoleFamily
+    seniority: Seniority | None = None
+    target_label: str | None = None
+    jd_id: str | None = None
+    created_at: datetime
+    questions: int = Field(ge=0)
+    answered: int = Field(ge=0)
+    average_score: float | None = None
+
+    @classmethod
+    def from_session(cls, session: InterviewSession) -> "InterviewSummary":
+        return cls(
+            session_id=session.session_id or "",
+            resume_id=session.resume_id,
+            role_family=session.role_family,
+            seniority=session.seniority,
+            target_label=session.target_label,
+            jd_id=session.jd_id,
+            created_at=session.created_at,
+            questions=len(session.questions),
+            answered=len(session.evaluations),
+            average_score=session.average_score,
+        )
 
 
 # --- resume feedback and improvement --------------------------------------------------

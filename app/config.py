@@ -9,13 +9,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """Application settings.
 
-    Local development can read the existing backend/ and ai_agent/ env files so we
-    do not duplicate secrets during migration. A root .env is loaded last and wins.
-    Render injects the same values as environment variables.
+    Local development reads a root ``.env`` (see ``.env.example``). Render and Docker
+    inject the same values as environment variables, which take precedence.
     """
 
     model_config = SettingsConfigDict(
-        env_file=("backend/.env", "ai_agent/.env", ".env"),
+        env_file=".env",
         env_file_encoding="utf-8",
         env_ignore_empty=True,
         extra="ignore",
@@ -41,9 +40,6 @@ class Settings(BaseSettings):
     # mongo: require Mongo. memory: always ephemeral (tests and local demos).
     storage_mode: Literal["auto", "mongo", "memory"] = "auto"
 
-    # Agent supervisor routing: auto uses Gemini when configured and falls back to
-    # deterministic rules. rules/gemini force one backend for tests and debugging.
-    agent_router: Literal["auto", "rules", "gemini"] = "auto"
     # enabled: Gemini-backed generation and the copilot agent when a key is configured.
     # disabled: never call an LLM (tests, offline demos); LLM endpoints return 503.
     agent_llm: Literal["enabled", "disabled"] = "enabled"
@@ -90,11 +86,39 @@ class Settings(BaseSettings):
     job_search_cache_hours: int = Field(default=24, ge=0, le=168)
     live_job_retention_days: int = Field(default=30, ge=1, le=365)
 
-    # optional: anonymous use allowed, signed-in users get isolation and memory.
     # required: every /api route except health, auth, and the public catalog needs a token.
-    auth_mode: Literal["optional", "required"] = "optional"
+    # optional: anonymous use allowed (local development and offline demos only).
+    # Unset, it follows ENVIRONMENT: required in production, optional elsewhere. Production
+    # refuses to start in optional mode unless ALLOW_ANONYMOUS_IN_PRODUCTION=true.
+    auth_mode: Literal["optional", "required"] | None = None
+    allow_anonymous_in_production: bool = False
     jwt_secret: str | None = None
-    jwt_ttl_minutes: int = Field(default=60 * 24, ge=5, le=60 * 24 * 30)
+    # Access tokens are short-lived; the refresh token (httpOnly cookie) renews them.
+    jwt_ttl_minutes: int = Field(default=30, ge=5, le=60 * 24)
+    refresh_ttl_days: int = Field(default=14, ge=1, le=90)
+    # Secure cookies need HTTPS. Unset, they are secure in production only.
+    cookie_secure: bool | None = None
+
+    # Abuse and cost protection. Counted per signed-in user, else per client IP.
+    rate_limit_enabled: bool = True
+    api_requests_per_minute: int = Field(default=120, ge=1)
+    # Requests to endpoints that call Gemini (copilot turn, career agents run, AI review,
+    # roadmap, interview, rewrite, JD upload). One request may make several model calls;
+    # the agents' own call limits bound that.
+    llm_requests_per_hour: int = Field(default=40, ge=1)
+    llm_requests_per_day: int = Field(default=200, ge=1)
+    anonymous_llm_requests_per_hour: int = Field(default=10, ge=0)
+    login_max_failures: int = Field(default=5, ge=1)
+    login_lockout_minutes: int = Field(default=15, ge=1)
+    registrations_per_ip_per_hour: int = Field(default=10, ge=1)
+    # Hard cap on any request body (resume and JD uploads are 10 MB).
+    max_request_bytes: int = Field(default=12 * 1024 * 1024, ge=1024)
+    # Optional Gemini help for low-confidence resume parses: fills gaps only, with
+    # values copied verbatim from the resume text. Off by default (costs quota).
+    # Bearer token for GET /api/metrics. Unset: open in development, off in production.
+    metrics_token: str | None = None
+    parser_llm_fallback: bool = False
+    parser_llm_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
     # Index the JD corpus into Chroma at startup when the collection is empty.
     index_on_startup: bool = True
 
@@ -103,6 +127,41 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment.lower() == "production"
+
+    @property
+    def effective_auth_mode(self) -> Literal["optional", "required"]:
+        if self.auth_mode is not None:
+            return self.auth_mode
+        return "required" if self.is_production else "optional"
+
+    @property
+    def secure_cookies(self) -> bool:
+        return self.is_production if self.cookie_secure is None else self.cookie_secure
+
+    def production_problems(self) -> list[str]:
+        """Configuration that must never reach production. Empty outside production."""
+
+        if not self.is_production:
+            return []
+        problems: list[str] = []
+        if not self.jwt_secret or len(self.jwt_secret) < 32:
+            problems.append("JWT_SECRET must be set to at least 32 characters")
+        if self.effective_auth_mode != "required" and not self.allow_anonymous_in_production:
+            problems.append(
+                "AUTH_MODE=optional is not allowed in production "
+                "(set AUTH_MODE=required, or ALLOW_ANONYMOUS_IN_PRODUCTION=true for a demo)"
+            )
+        if self.storage_mode != "mongo":
+            problems.append("STORAGE_MODE must be 'mongo' in production (no in-memory fallback)")
+        if not self.mongodb_uri:
+            problems.append("MONGODB_URI must be set in production")
+        if self.debug:
+            problems.append("DEBUG must be false in production")
+        return problems
 
     @property
     def has_mongo(self) -> bool:

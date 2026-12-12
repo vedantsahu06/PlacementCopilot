@@ -1,5 +1,15 @@
-import { useMutation } from "@tanstack/react-query";
-import { CheckCircle2, Clock, Hammer, Loader2, Map as MapIcon, Upload } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  BookOpen,
+  CheckCircle2,
+  Circle,
+  Clock,
+  ExternalLink,
+  Hammer,
+  Loader2,
+  Map as MapIcon,
+  Upload,
+} from "lucide-react";
 import { useState } from "react";
 
 import { EmptyPanel, ErrorNote } from "@/components/jobs-view";
@@ -10,8 +20,11 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
   createRoadmap,
+  getProgress,
   readableError,
   setRoadmapStatus,
+  updateProgress,
+  type ProgressResponse,
   type ResumeBundle,
   type RoleFamily,
   type RoleSummary,
@@ -42,11 +55,27 @@ export function RoadmapView({
     setRoadmap(next);
     onChange?.(next);
   }
+  const queryClient = useQueryClient();
   const generate = useMutation({ mutationFn: createRoadmap, onSuccess: keep });
   const accept = useMutation({
     mutationFn: (id: string) => setRoadmapStatus(id, "accepted"),
-    onSuccess: keep,
+    onSuccess: (next) => {
+      keep(next);
+      void queryClient.invalidateQueries({ queryKey: ["progress"] });
+    },
   });
+  const isActive = roadmap?.status === "accepted";
+  const progress = useQuery({ queryKey: ["progress"], queryFn: getProgress, enabled: isActive });
+  const mark = useMutation({
+    mutationFn: ({ skillId, done }: { skillId: string; done: boolean }) =>
+      updateProgress(skillId, done),
+    onSuccess: (data: ProgressResponse) => queryClient.setQueryData(["progress"], data),
+  });
+  const completed = new Set(progress.data?.profile.completed_skill_ids ?? []);
+  const tracked =
+    isActive && progress.data?.roadmap?.roadmap_id === roadmap?.roadmap_id
+      ? progress.data?.roadmap
+      : null;
 
   if (!bundle) {
     return (
@@ -125,7 +154,11 @@ export function RoadmapView({
         </form>
       </Card>
 
-      <ErrorNote message={readableError(generate.error) ?? readableError(accept.error)} />
+      <ErrorNote
+        message={
+          readableError(generate.error) ?? readableError(accept.error) ?? readableError(mark.error)
+        }
+      />
       {generate.isPending ? <EmptyPanel text="Computing gaps and drafting your plan…" loading /> : null}
 
       {roadmap && !generate.isPending ? (
@@ -150,6 +183,30 @@ export function RoadmapView({
                 </Button>
               ) : null}
             </div>
+            {tracked ? (
+              <div className="mt-4">
+                <div className="flex items-center justify-between text-xs text-zinc-400">
+                  <span>
+                    Progress: {tracked.completed_items} of {tracked.total_items} skills done
+                  </span>
+                  <span className="font-mono">{Math.round(tracked.percent)}%</span>
+                </div>
+                <div
+                  className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/[0.06]"
+                  role="progressbar"
+                  aria-valuenow={Math.round(tracked.percent)}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <div
+                    className="h-full rounded-full bg-emerald-400/70 transition-all"
+                    style={{ width: `${tracked.percent}%` }}
+                  />
+                </div>
+              </div>
+            ) : roadmap.status === "draft" ? (
+              <p className="mt-3 text-xs text-zinc-500">Accept the plan to track your progress.</p>
+            ) : null}
             {roadmap.summary ? <p className="mt-4 text-sm leading-6 text-zinc-300">{roadmap.summary}</p> : null}
             {roadmap.items.length === 0 ? (
               <p className="mt-4 text-sm text-zinc-400">
@@ -173,9 +230,25 @@ export function RoadmapView({
                     <p className="mt-1 text-base font-semibold">{item.name}</p>
                     <p className="mt-1 text-xs text-zinc-500">{item.reason}</p>
                   </div>
-                  <Badge variant="outline">
-                    <Clock className="size-3" /> {item.hours} h
-                  </Badge>
+                  <div className="flex items-center gap-2">
+                    <Badge variant="outline">
+                      <Clock className="size-3" /> {item.hours} h
+                    </Badge>
+                    {tracked ? (
+                      <Button
+                        size="sm"
+                        variant={completed.has(item.skill_id) ? "default" : "outline"}
+                        aria-pressed={completed.has(item.skill_id)}
+                        disabled={mark.isPending}
+                        onClick={() =>
+                          mark.mutate({ skillId: item.skill_id, done: !completed.has(item.skill_id) })
+                        }
+                      >
+                        {completed.has(item.skill_id) ? <CheckCircle2 /> : <Circle />}
+                        {completed.has(item.skill_id) ? "Done" : "Mark done"}
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
                 <div className="mt-4 grid gap-4 md:grid-cols-2">
                   <List title="Topics" items={item.topics} />
@@ -191,6 +264,29 @@ export function RoadmapView({
                 ) : null}
                 {item.completion_criteria.length ? (
                   <List title="Done when" items={item.completion_criteria} className="mt-4" />
+                ) : null}
+                {item.resources?.length ? (
+                  <div className="mt-4">
+                    <p className="mb-1.5 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-zinc-500">
+                      <BookOpen className="size-3" /> Learn from
+                    </p>
+                    <ul className="space-y-1">
+                      {item.resources.map((resource) => (
+                        <li key={resource.url}>
+                          <a
+                            href={resource.url}
+                            target="_blank"
+                            rel="noreferrer noopener"
+                            className="inline-flex items-center gap-1.5 text-sm text-emerald-300 hover:text-emerald-200"
+                          >
+                            {resource.title}
+                            <ExternalLink className="size-3" />
+                          </a>
+                          <span className="ml-2 text-[11px] text-zinc-600">{resource.kind}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 ) : null}
               </Card>
             ))}

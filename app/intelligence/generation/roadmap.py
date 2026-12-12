@@ -23,6 +23,7 @@ from app.schemas.career import Milestone, Roadmap, RoadmapDraft, RoadmapItem
 from app.schemas.resume import ResumeParse
 from app.schemas.skill_gap import RequirementScope, SkillDemand, SkillGapReport, SkillStatus
 from app.schemas.taxonomy import SkillCategory
+from app.services.learning_resources import resources_for
 
 # Typical focused hours to reach "can use it in a project and discuss it in interviews".
 EFFORT_HOURS: dict[SkillCategory, float] = {
@@ -225,6 +226,7 @@ async def generate_roadmap(
                 practice_tasks=written.practice_tasks if written else [],
                 mini_project=written.mini_project if written else None,
                 completion_criteria=written.completion_criteria if written else [],
+                resources=resources_for(d.skill_id),
             )
         )
 

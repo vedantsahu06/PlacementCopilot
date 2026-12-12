@@ -1,3 +1,5 @@
+import { authFetch } from "@/lib/auth";
+
 export type RoleFamily =
   | "backend"
   | "frontend"
@@ -330,7 +332,7 @@ function errorMessage(body: ErrorBody | null, status: number): string {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+  const response = await authFetch(path, {
     ...init,
     headers: {
       Accept: "application/json",
@@ -361,6 +363,23 @@ export function uploadResume(file: File) {
   const form = new FormData();
   form.append("file", file);
   return request<ResumeBundle>("/api/resumes", { method: "POST", body: form });
+}
+
+export interface ResumeListItem {
+  resume_id: string;
+  filename: string;
+  file_type: string;
+  parse_version: number;
+  candidate_name: string | null;
+  skill_count: number;
+  needs_review: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/** The signed-in user's resume history, newest first. */
+export function listResumes() {
+  return request<ResumeListItem[]>("/api/resumes");
 }
 
 export function getResume(resumeId: string) {
@@ -494,6 +513,14 @@ export interface RoadmapItem {
   practice_tasks: string[];
   mini_project: { title: string; description: string; deliverables: string[] } | null;
   completion_criteria: string[];
+  resources?: LearningResource[];
+}
+
+/** Curated, link-checked documentation; never written by the model. */
+export interface LearningResource {
+  title: string;
+  url: string;
+  kind: "docs" | "tutorial" | "guide" | "book" | "course" | "reference";
 }
 
 export interface Roadmap {
@@ -512,6 +539,7 @@ export interface Roadmap {
   status: RoadmapStatus;
   version: number;
   generated_at: string;
+  accepted_at?: string | null;
 }
 
 export function createRoadmap(payload: {
@@ -560,15 +588,66 @@ export interface InterviewSession {
   seniority: Seniority | null;
   questions: InterviewQuestion[];
   evaluations: AnswerEvaluation[];
+  created_at?: string;
+  jd_id?: string | null;
+  target_label?: string | null;
+}
+
+export interface InterviewSummary {
+  session_id: string;
+  resume_id: string;
+  role_family: RoleFamily;
+  seniority: Seniority | null;
+  target_label: string | null;
+  jd_id: string | null;
+  created_at: string;
+  questions: number;
+  answered: number;
+  average_score: number | null;
 }
 
 export function startInterview(payload: {
   resume_id: string;
-  role_family: RoleFamily;
+  role_family?: RoleFamily;
   seniority?: Seniority;
   count?: number;
+  /** Prepare for one specific posting. */
+  jd_id?: string;
 }) {
   return postJson<InterviewSession>("/api/interviews", payload);
+}
+
+export function listInterviews(resumeId?: string) {
+  const query = resumeId ? `?resume_id=${encodeURIComponent(resumeId)}` : "";
+  return request<InterviewSummary[]>(`/api/interviews${query}`);
+}
+
+export function getInterview(sessionId: string) {
+  return request<InterviewSession>(`/api/interviews/${encodeURIComponent(sessionId)}`);
+}
+
+// --- progress ------------------------------------------------------------------------
+
+export interface RoadmapProgress {
+  roadmap_id: string;
+  total_items: number;
+  completed_items: number;
+  percent: number;
+  next_skill_id: string | null;
+  remaining_skill_ids: string[];
+}
+
+export interface ProgressResponse {
+  profile: { completed_skill_ids: string[]; accepted_roadmap_id: string | null };
+  roadmap: RoadmapProgress | null;
+}
+
+export function getProgress() {
+  return request<ProgressResponse>("/api/progress");
+}
+
+export function updateProgress(skillId: string, completed: boolean) {
+  return postJson<ProgressResponse>("/api/progress/update", { skill_id: skillId, completed });
 }
 
 export function answerInterview(sessionId: string, questionId: string, answer: string) {
@@ -580,11 +659,19 @@ export function answerInterview(sessionId: string, questionId: string, answer: s
 
 // --- copilot -------------------------------------------------------------------------
 
+export interface ApprovalPreview {
+  title: string;
+  changes: { label: string; before: string | null; after: string | null }[];
+  notes: string[];
+}
+
 export interface PendingApproval {
   interrupt_id: string;
   tool: string;
   args: Record<string, unknown>;
   description: string;
+  /** What approving changes, read from storage by the server. */
+  preview?: ApprovalPreview | null;
 }
 
 export interface CopilotTurn {
@@ -705,7 +792,7 @@ export async function runCareerAgents(
   onEvent: (event: AgentStep | AgentRunResult) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  const response = await fetch("/api/autopilot/runs", {
+  const response = await authFetch("/api/autopilot/runs", {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
     body: JSON.stringify(payload),

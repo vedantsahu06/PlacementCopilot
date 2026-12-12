@@ -1,6 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
   CheckCircle2,
+  History,
   Database,
   Download,
   FileText,
@@ -16,7 +18,7 @@ import { SectionHeading } from "@/components/form-controls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import type { ReadyResponse, ResumeBundle } from "@/lib/api";
+import { listResumes, readableError, type ReadyResponse, type ResumeBundle } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -29,6 +31,7 @@ interface UploadViewProps {
   readyLoading: boolean;
   savedBundle: ResumeBundle | null;
   onContinue: () => void;
+  onSelectResume: (resumeId: string) => void;
 }
 
 export function UploadView({
@@ -39,6 +42,7 @@ export function UploadView({
   readyLoading,
   savedBundle,
   onContinue,
+  onSelectResume,
 }: UploadViewProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -223,6 +227,12 @@ export function UploadView({
             </Card>
           ) : null}
 
+          <ResumeHistory
+            activeId={savedBundle?.resume.resume_id ?? null}
+            onSelect={onSelectResume}
+            refreshKey={savedBundle ? `${savedBundle.resume.resume_id}:${savedBundle.parse_version}` : ""}
+          />
+
           <Card className="border-white/[0.07] bg-card/60 p-5 backdrop-blur-sm">
             <div className="flex items-center gap-2">
               <Database className="size-4 text-emerald-300" />
@@ -295,11 +305,64 @@ export function UploadView({
           Privacy note
         </p>
         <p className="mt-1.5 text-xs leading-5 text-zinc-600">
-          This build has no authentication. Do not upload a resume containing secrets or
-          identity documents. Uploads store parsed text and metadata, not the original file
-          bytes.
+          Your uploads are visible only to your account. Uploads store parsed text and
+          metadata, not the original file bytes. Do not upload identity documents.
         </p>
       </div>
     </div>
+  );
+}
+
+function ResumeHistory({
+  activeId,
+  onSelect,
+  refreshKey,
+}: {
+  activeId: string | null;
+  onSelect: (resumeId: string) => void;
+  refreshKey: string;
+}) {
+  const history = useQuery({ queryKey: ["resumes", refreshKey], queryFn: listResumes });
+  const items = history.data ?? [];
+
+  return (
+    <Card className="border-white/[0.07] bg-card/60 p-5 backdrop-blur-sm" data-testid="resume-history">
+      <div className="flex items-center gap-2">
+        <History className="size-4 text-emerald-300" />
+        <h3 className="text-sm font-semibold">Your resumes</h3>
+      </div>
+      {history.isPending ? (
+        <p className="mt-3 text-xs text-zinc-500">Loading your history…</p>
+      ) : history.isError ? (
+        <p className="mt-3 text-xs text-rose-300">{readableError(history.error)}</p>
+      ) : items.length === 0 ? (
+        <p className="mt-3 text-xs text-zinc-500">No uploads yet. Your resumes will appear here.</p>
+      ) : (
+        <ul className="mt-3 space-y-1.5">
+          {items.map((item) => (
+            <li key={item.resume_id}>
+              <button
+                type="button"
+                onClick={() => onSelect(item.resume_id)}
+                aria-current={item.resume_id === activeId ? "true" : undefined}
+                className={cn(
+                  "w-full rounded-lg border px-3 py-2 text-left transition-colors",
+                  item.resume_id === activeId
+                    ? "border-emerald-400/30 bg-emerald-400/[0.06]"
+                    : "border-white/[0.06] hover:bg-white/[0.03]",
+                )}
+              >
+                <span className="block truncate text-xs text-zinc-200">{item.filename}</span>
+                <span className="mt-0.5 block font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                  v{item.parse_version} · {item.skill_count} skills ·{" "}
+                  {new Date(item.created_at).toLocaleDateString()}
+                  {item.needs_review ? " · needs review" : ""}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
   );
 }

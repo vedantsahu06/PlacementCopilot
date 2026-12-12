@@ -21,11 +21,28 @@ class CopilotChatRequest(SchemaModel):
     resume_id: str | None = None
 
 
+class ApprovalChange(SchemaModel):
+    """One concrete change, shown before the user decides."""
+
+    label: str
+    before: str | None = None
+    after: str | None = None
+
+
+class ApprovalPreview(SchemaModel):
+    """Exactly what approving would change, read from storage (not from the model)."""
+
+    title: str
+    changes: list[ApprovalChange] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
 class PendingApproval(SchemaModel):
     interrupt_id: NonEmptyStr
     tool: NonEmptyStr
     args: dict[str, Any] = Field(default_factory=dict)
     description: str = ""
+    preview: ApprovalPreview | None = None
 
 
 class ApprovalDecision(SchemaModel):

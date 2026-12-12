@@ -1,3 +1,7 @@
+> Historical record. The legacy `ai_agent/`, `backend/` and `app/graph/` code described
+> here was removed in the v3 hardening pass; checkpointing now lives in
+> `app/copilot/checkpointing.py`.
+
 # Phase 0 — Foundation
 
 Phase 0 exists to prove the new Python stack before product code depends on it.

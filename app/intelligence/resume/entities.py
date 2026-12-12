@@ -288,7 +288,9 @@ def _parts_from_lines(lines: list[str]) -> list[str]:
         cleaned = _strip_dates_and_gpa(line)
         cleaned = _HEADER_LABEL_RE.sub("", cleaned)
         cleaned = re.sub(r"\s+at\s+", " | ", cleaned, flags=re.IGNORECASE)
-        for chunk in re.split(r"[|·•]", cleaned):
+        # Spaced dashes separate fields too ("M.Sc. - University - 2021"; dates are
+        # already stripped, and normalization turns em/en dashes into hyphens).
+        for chunk in re.split(r"[|·•]|\s[-—–]\s", cleaned):
             for part in chunk.split(","):
                 part = _clean_part(part)
                 if part:

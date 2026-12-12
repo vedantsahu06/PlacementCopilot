@@ -47,7 +47,10 @@ class ImprovementDecision(SchemaModel):
 
 class InterviewStartRequest(SchemaModel):
     resume_id: NonEmptyStr
-    role_family: RoleFamily
+    # Optional when jd_id is given: the posting's role family is used.
+    role_family: RoleFamily | None = None
+    # Prepare for one specific posting (curated, live, or one you uploaded).
+    jd_id: str | None = None
     seniority: Seniority | None = None
     count: int = Field(default=6, ge=1, le=15)
     categories: list[QuestionCategory] | None = None

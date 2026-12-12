@@ -120,8 +120,9 @@ async def ats_score(
 
     ctx = _ctx(runtime)
     resume_id = _resume_id(runtime)
-    await career.resume_for_owner(ctx.store, resume_id, ctx.owner_id)
-    report = await workspace.run_ats(ctx.store, resume_id, role_family, seniority=seniority)
+    report = await workspace.run_ats(
+        ctx.store, resume_id, role_family, owner_id=ctx.owner_id, seniority=seniority
+    )
     return {
         "score": report.total_score,
         "components": {c.component.value: round(c.score, 1) for c in report.components},
@@ -374,15 +375,17 @@ async def start_mock_interview(
     count: int = 5,
     categories: list[QuestionCategory] | None = None,
     seniority: Seniority | None = None,
+    jd_id: str | None = None,
 ) -> dict[str, Any]:
     """Start a mock interview grounded in the resume, the role, and the skill gaps.
-    Returns a session_id and the questions; present them one at a time."""
+    Pass jd_id to prepare for one specific posting (from search_jobs or an upload).
+    Returns the questions; present them one at a time."""
 
     ctx = _ctx(runtime)
     session = await career.start_interview(
         ctx.store, ctx.llm, owner_id=ctx.owner_id, resume_id=_resume_id(runtime),
         role_family=role_family, seniority=seniority, count=max(1, min(count, 10)),
-        categories=categories,
+        categories=categories, jd_id=jd_id,
     )  # fmt: skip
     return {
         "session_id": session.session_id,
@@ -402,12 +405,32 @@ async def start_mock_interview(
 @tool
 @guarded
 async def evaluate_interview_answer(
-    session_id: str, question_id: str, answer: str, runtime: Runtime
+    answer: str,
+    runtime: Runtime,
+    question_id: str | None = None,
+    session_id: str | None = None,
 ) -> dict[str, Any]:
-    """Score the candidate's answer to one mock-interview question with a fixed rubric
-    and return feedback, missing concepts, a follow-up, and the next question."""
+    """Score the candidate's answer with a fixed rubric and return feedback, missing
+    concepts, a follow-up, and the next question. By default it grades the current
+    (first unanswered) question of the latest interview for this resume, so pass only
+    the answer, verbatim. Pass question_id only when the user answers a different
+    question of that interview."""
 
     ctx = _ctx(runtime)
+    # The interview's position lives in the stored session, not in the conversation,
+    # so the model never has to remember or copy IDs.
+    if session_id is None:
+        session = await career.latest_interview(ctx.store, _resume_id(runtime), ctx.owner_id)
+        if session is None or session.session_id is None:
+            return {"error": "No mock interview has been started for this resume yet."}
+        session_id = session.session_id
+    else:
+        session = await career.get_interview(ctx.store, session_id, ctx.owner_id)
+    if question_id is None:
+        current = session.next_question()
+        if current is None:
+            return {"error": "Every question in this interview has been answered."}
+        question_id = current.question_id
     session, evaluation = await career.answer_interview(
         ctx.store, ctx.llm, owner_id=ctx.owner_id, session_id=session_id,
         question_id=question_id, answer=answer,
@@ -415,6 +438,7 @@ async def evaluate_interview_answer(
     upcoming = session.next_question()
     await record_finished_interview(ctx.memory, ctx.owner_id, session)
     return {
+        "question_id": question_id,
         "score": evaluation.score,
         "rubric": evaluation.rubric.model_dump(),
         "strengths": evaluation.strengths,

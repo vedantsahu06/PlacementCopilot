@@ -5,7 +5,7 @@ import logging
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from app.graph.runtime import AgentRuntimeError
+from app.copilot.errors import CopilotError
 from app.intelligence.jd.corpus import CorpusValidationError
 from app.intelligence.jd.upload import JDUploadError
 from app.intelligence.resume.validation import ResumeValidationError
@@ -40,14 +40,22 @@ def register_error_handlers(application: FastAPI) -> None:
         )
 
     @application.exception_handler(WorkspaceError)
-    async def workspace_error(_: Request, exc: WorkspaceError) -> JSONResponse:
+    async def workspace_error(request: Request, exc: WorkspaceError) -> JSONResponse:
+        headers: dict[str, str] = {}
+        retry_after = getattr(exc, "retry_after", None)
+        if retry_after is not None:
+            headers["Retry-After"] = str(int(retry_after))
+        if exc.status_code == 401:
+            headers["WWW-Authenticate"] = "Bearer"
+            logger.info("auth.denied path=%s code=%s", request.url.path, exc.code)
         return JSONResponse(
             status_code=exc.status_code,
             content={"detail": exc.message, "code": exc.code},
+            headers=headers,
         )
 
-    @application.exception_handler(AgentRuntimeError)
-    async def agent_runtime_error(_: Request, exc: AgentRuntimeError) -> JSONResponse:
+    @application.exception_handler(CopilotError)
+    async def copilot_error(_: Request, exc: CopilotError) -> JSONResponse:
         return JSONResponse(
             status_code=exc.status_code,
             content={"detail": exc.message, "code": exc.code},

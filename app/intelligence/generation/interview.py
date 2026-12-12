@@ -24,6 +24,7 @@ from app.schemas.career import (
     RubricScore,
 )
 from app.schemas.common import RoleFamily, Seniority
+from app.schemas.jd import JobDescription
 from app.schemas.resume import ResumeParse
 
 RUBRIC_WEIGHTS = {"correctness": 0.4, "completeness": 0.25, "clarity": 0.15, "problem_solving": 0.2}
@@ -59,6 +60,7 @@ async def generate_questions(
     count: int = 8,
     categories: list[QuestionCategory] | None = None,
     taxonomy: Taxonomy | None = None,
+    posting: JobDescription | None = None,
 ) -> list[InterviewQuestion]:
     if not 1 <= count <= 20:
         raise InterviewError("count must be between 1 and 20")
@@ -90,6 +92,13 @@ async def generate_questions(
             limit=4000,
         )
     )
+    if posting is not None:
+        # The posting is third-party text: wrapped as untrusted data like the resume.
+        user += (
+            f"\nThis interview prepares for one specific posting: {posting.role} at "
+            f"{posting.company}. Ask what this team would ask for this role.\n"
+            + untrusted("job_posting", posting.raw_text, limit=2500)
+        )
     draft = await llm.generate(InterviewQuestionSetDraft, _SYSTEM_QUESTIONS, user)
 
     project_names = {_normalize(p.name): p.name for p in resume.projects}

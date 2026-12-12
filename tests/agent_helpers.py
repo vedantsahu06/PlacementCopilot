@@ -14,9 +14,10 @@ DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.docu
 
 async def stored_resume(
     store: MemoryWorkspaceStore | None = None,
+    owner_id: str | None = None,
 ) -> tuple[MemoryWorkspaceStore, ResumeBundle]:
     store = store or MemoryWorkspaceStore()
     bundle = await workspace.ingest_resume(
-        store, "arjun_mehta_resume.docx", make_docx(RESUME_TEXT), DOCX_MIME
+        store, "arjun_mehta_resume.docx", make_docx(RESUME_TEXT), DOCX_MIME, owner_id=owner_id
     )
     return store, bundle

@@ -4,7 +4,6 @@ import os
 # and local `auto` mode still prefer Mongo and Gemini; tests pin deterministic backends.
 os.environ.setdefault("STORAGE_MODE", "memory")
 os.environ.setdefault("ENVIRONMENT", "test")
-os.environ.setdefault("AGENT_ROUTER", "rules")
 os.environ.setdefault("AGENT_LLM", "disabled")
 os.environ.setdefault("LANGCHAIN_TRACING_V2", "false")
 os.environ.setdefault("RETRIEVAL_MODE", "lexical")

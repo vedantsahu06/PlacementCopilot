@@ -276,7 +276,7 @@ class LiveJobService:
         if request.location:
             query = f"{query} in {request.location.strip()}"
         if not self.live_enabled:
-            return self._snapshot(request, query, "Live job search is not configured.")
+            return await self._snapshot(request, query, "Live job search is not configured.")
 
         key = self._cache_key(request, query)
         cached = await self.store.get_query(key)
@@ -306,7 +306,7 @@ class LiveJobService:
                 if api_error
                 else "Live search found no postings with analyzable requirements."
             )
-            return self._snapshot(request, query, reason)
+            return await self._snapshot(request, query, reason)
 
         sources = {
             name: count
@@ -317,7 +317,9 @@ class LiveJobService:
             if count
         }
         note = " ".join(notes) or None
-        await self.store.put_many(jobs, timedelta(days=self.settings.live_job_retention_days))
+        retention = timedelta(days=self.settings.live_job_retention_days)
+        await self.store.put_many(jobs, retention)
+        await self._index(jobs, retention)
         if self.settings.job_search_cache_hours:
             await self.store.put_query(
                 key,
@@ -398,18 +400,30 @@ class LiveJobService:
             jobs.append(job)
         return jobs, len(raw) - len(jobs)
 
-    def _snapshot(self, request: JobSearchRequest, query: str, reason: str) -> JobSearchResult:
+    async def _index(self, jobs: list[JobDescription], retention: timedelta) -> None:
+        # Imported lazily: retrieval pulls in Chroma, which tests and CLI tools avoid.
+        from app.intelligence.jd.retrieval import PUBLIC
+        from app.services.retrieval import index_postings
+
+        expires = int((datetime.now(UTC) + retention).timestamp())
+        await index_postings(jobs, owner=PUBLIC, expires_ts=expires)
+
+    async def _snapshot(
+        self, request: JobSearchRequest, query: str, reason: str
+    ) -> JobSearchResult:
         # Imported lazily: retrieval pulls in Chroma, which tests and CLI tools avoid.
         from app.services.retrieval import get_jd_retriever
 
-        retrieved = get_jd_retriever().retrieve(
+        # Embedding the query and querying Chroma block; keep them off the event loop.
+        retrieved = await asyncio.to_thread(
+            get_jd_retriever().retrieve,
             JDQuery(
                 text=request.text,
                 role_family=request.role_family,
                 seniority=request.seniority,
                 work_mode=WorkMode.REMOTE if request.remote_only else None,
                 top_k=request.limit,
-            )
+            ),
         )
         jobs = [job for item in retrieved.results if (job := catalog.get_job(item.jd_id))]
         return self._result(

@@ -22,7 +22,7 @@ async def main() -> None:
     store = MemoryWorkspaceStore()
     llm = GeminiStructuredLLM()
     bundle = await workspace.ingest_resume(
-        store, SAMPLE.name, SAMPLE.read_bytes(), "application/pdf"
+        store, SAMPLE.name, SAMPLE.read_bytes(), "application/pdf", owner_id=None
     )
     rid = bundle.resume.resume_id
     report: dict = {}

@@ -43,7 +43,11 @@ def split_blocks(lines: list[str]) -> list[Block]:
 
     def flush() -> None:
         nonlocal header, bullets, has_bullets
-        if header or bullets:
+        if not header and bullets and blocks:
+            # Bullets with no header of their own continue the previous entry: a page
+            # break or blank line split it.
+            blocks[-1].bullet_lines.extend(bullets)
+        elif header or bullets:
             blocks.append(Block(header_lines=header, bullet_lines=bullets))
         header = []
         bullets = []

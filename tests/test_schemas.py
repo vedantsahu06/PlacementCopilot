@@ -183,3 +183,15 @@ def test_ats_report_fixture_is_complete_and_consistent() -> None:
     payload["components"][0]["weighted_score"] = 18.9
     with pytest.raises(ValidationError, match="does not match ATSWeights"):
         ATSReport.model_validate(payload)
+
+
+def test_curated_learning_resources_are_valid_and_known_skills() -> None:
+    from app.intelligence.taxonomy import load_taxonomy
+    from app.services.learning_resources import load_resources, resources_for
+
+    resources = load_resources()
+    known = load_taxonomy().by_id
+    assert len(resources) >= 40
+    assert all(skill in known for skill in resources)
+    assert all(item.url.startswith("https://") for items in resources.values() for item in items)
+    assert resources_for("python") and resources_for("not_a_skill") == []

@@ -129,29 +129,6 @@ def test_resumes_and_reports_are_isolated_between_users() -> None:
         assert gap.status_code == 404
 
 
-def test_agent_threads_are_scoped_to_their_owner() -> None:
-    with TestClient(app) as client:
-        alice = _auth(_register(client, "carol@example.com"))
-        bob = _auth(_register(client, "dan@example.com"))
-        resume_id = _upload(client, alice)
-
-        denied = client.post(
-            "/api/agent/runs",
-            json={"message": "ATS score for backend", "resume_id": resume_id},
-            headers=bob,
-        )
-        assert denied.status_code == 404
-
-        run = client.post(
-            "/api/agent/runs",
-            json={"message": "ATS score for backend", "resume_id": resume_id, "thread_id": "t1"},
-            headers=alice,
-        )
-        assert run.status_code == 200, run.text
-        assert client.get("/api/agent/threads/t1", headers=alice).status_code == 200
-        assert client.get("/api/agent/threads/t1", headers=bob).status_code == 404
-
-
 def test_required_mode_blocks_anonymous_access(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(get_settings(), "auth_mode", "required")
     with TestClient(app) as client:

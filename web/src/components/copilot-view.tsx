@@ -194,18 +194,11 @@ export function CopilotView({ bundle }: { bundle: ResumeBundle | null }) {
           {pending.length ? (
             <div className="rounded-xl border border-amber-400/25 bg-amber-400/[0.05] p-4 text-sm">
               <p className="font-medium text-amber-200">Approval needed</p>
-              <ul className="mt-2 space-y-1 text-xs text-zinc-300">
+              <div className="mt-3 space-y-4">
                 {pending.map((item) => (
-                  <li key={item.interrupt_id}>
-                    {item.tool === "apply_resume_improvements"
-                      ? "Apply the proposed rewrites to your saved resume"
-                      : item.tool === "accept_roadmap"
-                        ? "Accept this roadmap as your active plan"
-                        : item.tool}
-                    <span className="ml-1 font-mono text-zinc-500">{JSON.stringify(item.args)}</span>
-                  </li>
+                  <ApprovalCard key={item.interrupt_id} item={item} />
                 ))}
-              </ul>
+              </div>
               <div className="mt-3 flex gap-2">
                 <Button size="sm" onClick={() => decide.mutate({ decision: "approve" })} disabled={busy}>
                   <Check /> Approve
@@ -260,6 +253,51 @@ export function CopilotView({ bundle }: { bundle: ResumeBundle | null }) {
       </Card>
 
       <ErrorNote message={readableError(chat.error) ?? readableError(decide.error)} />
+    </div>
+  );
+}
+
+function ApprovalCard({ item }: { item: PendingApproval }) {
+  const preview = item.preview;
+  const fallback =
+    item.tool === "apply_resume_improvements"
+      ? "Apply the proposed rewrites to your saved resume"
+      : item.tool === "accept_roadmap"
+        ? "Accept this roadmap as your active plan"
+        : item.tool;
+  return (
+    <div className="text-xs text-zinc-300">
+      <p className="text-sm text-zinc-100">{preview?.title ?? fallback}</p>
+      {preview?.changes.length ? (
+        <ol className="mt-2 space-y-2">
+          {preview.changes.map((change, index) => (
+            <li key={index} className="rounded-lg border border-white/[0.07] bg-black/20 p-3">
+              <p className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                {change.label}
+              </p>
+              {change.before !== null ? (
+                <p className="rounded bg-rose-400/[0.07] px-2 py-1 leading-5 text-rose-200/90">
+                  <span className="sr-only">Before: </span>
+                  <span aria-hidden className="mr-1.5 font-mono text-rose-300/70">−</span>
+                  {change.before}
+                </p>
+              ) : null}
+              {change.after !== null ? (
+                <p className="mt-1 rounded bg-emerald-400/[0.07] px-2 py-1 leading-5 text-emerald-100">
+                  <span className="sr-only">After: </span>
+                  <span aria-hidden className="mr-1.5 font-mono text-emerald-300/70">+</span>
+                  {change.after}
+                </p>
+              ) : null}
+            </li>
+          ))}
+        </ol>
+      ) : null}
+      {preview?.notes.map((note) => (
+        <p key={note} className="mt-2 text-zinc-400">
+          {note}
+        </p>
+      ))}
     </div>
   );
 }

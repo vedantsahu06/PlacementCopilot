@@ -27,6 +27,8 @@ SECTION_ALIASES: dict[str, ResumeSection] = {
     "professional experience": ResumeSection.EXPERIENCE,
     "employment history": ResumeSection.EXPERIENCE,
     "work history": ResumeSection.EXPERIENCE,
+    "work": ResumeSection.EXPERIENCE,
+    "employment": ResumeSection.EXPERIENCE,
     "internships": ResumeSection.EXPERIENCE,
     "internship experience": ResumeSection.EXPERIENCE,
     "experience and internships": ResumeSection.EXPERIENCE,

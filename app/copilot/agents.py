@@ -15,7 +15,6 @@ with a recursion limit, so a confused model cannot spin indefinitely.
 import json
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any, Literal, NotRequired, cast
 
 from langchain.agents import AgentState, create_agent
@@ -46,6 +45,7 @@ from app.copilot.tools import (
     RESUME_TOOLS,
 )
 from app.intelligence.generation.llm import is_transient_rate_limit
+from app.metrics import metrics
 
 logger = logging.getLogger(__name__)
 
@@ -116,11 +116,11 @@ SPECIALISTS: dict[str, tuple[str, str, list[BaseTool]]] = {
         "Interview specialist. Starts mock interviews grounded in the resume and gaps, "
         "and evaluates the candidate's answers with a fixed rubric.",
         "You are the interview specialist. To start, call start_mock_interview and return "
-        "the session_id plus ONLY the first question with its question_id. To grade an "
-        "answer, call evaluate_interview_answer with the exact session_id, question_id, "
-        "and the candidate's answer verbatim, then report the feedback and the next "
-        "question with its question_id. Only questions from a started session can be "
-        "graded: without a session_id and question_id, say so and offer to start one.",
+        "ONLY the first question. To grade an answer, call evaluate_interview_answer with "
+        "the candidate's answer verbatim; it grades the interview's current question, so "
+        "do not pass IDs unless the user names a different question. Then report the "
+        "feedback and the next question. If no interview has started, say so and offer "
+        "to start one.",
         INTERVIEW_TOOLS,
     ),
 }
@@ -137,12 +137,12 @@ You coordinate specialists, each available as a tool:
 
 How to work:
 - Decide what the user needs and delegate only the necessary specialists, with a clear,
-  self-contained task (include role family, seniority, IDs such as session_id,
-  question_id, improvement_id, skill_gap_id, and the user's exact answer text).
+  self-contained task (include role family, seniority, IDs such as improvement_id or
+  skill_gap_id, and the user's exact answer text).
 - Do not run the full analysis pipeline for a narrow question.
 - Answer simple conversational questions yourself.
 - During a mock interview, treat the user's next message as their answer and delegate
-  it to interview_agent with the session_id and question_id from the conversation.
+  it to interview_agent verbatim. The interview's current question is tracked for you.
 - apply_resume_improvements and accept_roadmap change saved data. Call them only when
   the user explicitly asks to apply or accept a specific proposal. The user will be
   asked to approve before anything runs.
@@ -164,8 +164,8 @@ research, skill gaps and learning roadmaps, and mock interviews.
 - Drafted resume rewrites and roadmaps are proposals. apply_resume_improvements and
   accept_roadmap change saved data: call them only when the user explicitly asks, and
   the user will be asked to approve first.
-- In a mock interview, present one question at a time with its question_id, and grade
-  the user's next message with evaluate_interview_answer.
+- In a mock interview, present one question at a time, and grade the user's next
+  message with evaluate_interview_answer (it knows the current question).
 - Call save_preferences only when the user explicitly asks you to remember something or
   states a lasting preference; constraints for one request are not preferences.
 - Be concise and specific.
@@ -212,11 +212,30 @@ class DelegateArgs(BaseModel):
     )
 
 
-@dataclass(frozen=True)
-class SpecialistResult:
+class SpecialistReport(BaseModel):
+    """What a specialist hands back to the supervisor: a typed, validated summary."""
+
+    specialist: str
+    status: Literal["ok", "partial", "failed"]
     answer: str
-    steps: list[str]
-    artifacts: dict[str, Any]
+    steps: list[str] = Field(default_factory=list)
+    artifacts: dict[str, Any] = Field(default_factory=dict)
+    # Tool failures the supervisor must relay instead of papering over.
+    errors: list[str] = Field(default_factory=list)
+
+
+def tool_errors(messages: list[Any]) -> list[str]:
+    errors: list[str] = []
+    for message in messages:
+        if not isinstance(message, ToolMessage):
+            continue
+        try:
+            payload = json.loads(message.text)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(payload, dict) and isinstance(payload.get("error"), str):
+            errors.append(f"{message.name}: {payload['error']}")
+    return errors
 
 
 # Tool notes the user must see (for example "results are from the saved snapshot").
@@ -259,18 +278,26 @@ def _delegate(name: str, description: str, agent: Any) -> BaseTool:
             )
         except Exception:
             logger.exception("specialist %s failed", name)
+            metrics.inc("specialist_runs_total", agent=name, status="crashed")
             return json.dumps({"error": f"The {name} could not complete the task."})
         messages = result.get("messages", [])
         steps, artifacts = collect(messages)
+        errors = tool_errors(messages)
         final = next(
             (m.text for m in reversed(messages) if isinstance(m, AIMessage) and m.text),
-            "The specialist finished without a summary.",
+            "",
         )
-        logger.info("specialist %s steps=%s", name, steps)
-        return json.dumps(
-            {"specialist": name, "answer": final, "steps": steps, "artifacts": artifacts},
-            ensure_ascii=False,
+        report = SpecialistReport(
+            specialist=name,
+            status="ok" if final and not errors else ("partial" if final else "failed"),
+            answer=final or "The specialist finished without a summary.",
+            steps=steps,
+            artifacts=artifacts,
+            errors=errors,
         )
+        logger.info("specialist %s status=%s steps=%s", name, report.status, steps)
+        metrics.inc("specialist_runs_total", agent=name, status=report.status)
+        return report.model_dump_json()
 
     return StructuredTool.from_function(
         coroutine=run, name=name, description=description, args_schema=DelegateArgs

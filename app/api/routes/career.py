@@ -2,13 +2,14 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
-from app.api.deps import get_llm, get_memory, get_owner_id, get_workspace_store
+from app.api.deps import LLMBudget, get_llm, get_memory, get_owner_id, get_workspace_store
 from app.intelligence.generation.llm import StructuredLLM
 from app.schemas.career import (
     AnswerEvaluation,
     InterviewSession,
+    InterviewSummary,
     ResumeFeedback,
     ResumeImprovement,
     Roadmap,
@@ -44,12 +45,12 @@ class InterviewAnswerResponse(SchemaModel):
     session: InterviewSession
 
 
-@router.post("/jds/search", response_model=RetrievalResult)
-async def search_jds(query: JDQuery) -> RetrievalResult:
-    return career.retrieve_jds(query)
+@router.post("/jds/search", response_model=RetrievalResult, dependencies=[LLMBudget])
+async def search_jds(query: JDQuery, owner: Owner) -> RetrievalResult:
+    return await career.retrieve_jds(query, owner_id=owner)
 
 
-@router.post("/skill-gaps", response_model=SkillGapReport)
+@router.post("/skill-gaps", response_model=SkillGapReport, dependencies=[LLMBudget])
 async def create_skill_gap(payload: SkillGapRequest, store: Store, owner: Owner) -> SkillGapReport:
     return await career.run_skill_gap(
         store,
@@ -67,7 +68,7 @@ async def read_skill_gap(report_id: str, store: Store, owner: Owner) -> SkillGap
     return await career.get_skill_gap(store, report_id, owner)
 
 
-@router.post("/roadmaps", response_model=Roadmap)
+@router.post("/roadmaps", response_model=Roadmap, dependencies=[LLMBudget])
 async def create_roadmap(payload: RoadmapRequest, store: Store, owner: Owner, llm: LLM) -> Roadmap:
     return await career.create_roadmap(
         store,
@@ -97,7 +98,7 @@ async def update_roadmap_status(
     return roadmap
 
 
-@router.post("/feedback", response_model=ResumeFeedback)
+@router.post("/feedback", response_model=ResumeFeedback, dependencies=[LLMBudget])
 async def create_feedback(
     payload: FeedbackRequest, store: Store, owner: Owner, llm: LLM
 ) -> ResumeFeedback:
@@ -111,7 +112,7 @@ async def create_feedback(
     )
 
 
-@router.post("/improvements", response_model=ResumeImprovement)
+@router.post("/improvements", response_model=ResumeImprovement, dependencies=[LLMBudget])
 async def propose_improvements(
     payload: ImprovementRequest, store: Store, owner: Owner, llm: LLM
 ) -> ResumeImprovement:
@@ -143,7 +144,7 @@ async def decide_improvement(
     )
 
 
-@router.post("/interviews", response_model=InterviewSession)
+@router.post("/interviews", response_model=InterviewSession, dependencies=[LLMBudget])
 async def start_interview(
     payload: InterviewStartRequest, store: Store, owner: Owner, llm: LLM
 ) -> InterviewSession:
@@ -157,7 +158,21 @@ async def start_interview(
         count=payload.count,
         categories=payload.categories,
         focus_skill_ids=payload.focus_skill_ids,
+        jd_id=payload.jd_id,
     )
+
+
+@router.get("/interviews", response_model=list[InterviewSummary])
+async def list_interviews(
+    store: Store,
+    owner: Owner,
+    resume_id: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+) -> list[InterviewSummary]:
+    """Your past mock interviews, newest first."""
+
+    sessions = await career.list_interviews(store, owner, resume_id=resume_id, limit=limit)
+    return [InterviewSummary.from_session(session) for session in sessions]
 
 
 @router.get("/interviews/{session_id}", response_model=InterviewSession)
@@ -165,7 +180,11 @@ async def read_interview(session_id: str, store: Store, owner: Owner) -> Intervi
     return await career.get_interview(store, session_id, owner)
 
 
-@router.post("/interviews/{session_id}/answers", response_model=InterviewAnswerResponse)
+@router.post(
+    "/interviews/{session_id}/answers",
+    response_model=InterviewAnswerResponse,
+    dependencies=[LLMBudget],
+)
 async def answer_interview(
     session_id: str,
     payload: InterviewAnswerRequest,

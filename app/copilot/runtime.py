@@ -28,11 +28,15 @@ from app.copilot.agents import (
     ModelFactory,
     build_copilot_graph,
 )
+from app.copilot.checkpointing import mongo_checkpointer
 from app.copilot.context import CopilotContext
-from app.graph.checkpointing import mongo_checkpointer
-from app.graph.runtime import AgentRuntimeError, AgentThreadNotFoundError
+from app.copilot.errors import CopilotError, CopilotThreadNotFoundError
+from app.db.repositories.artifact_repository import ArtifactKind
 from app.intelligence.generation.llm import StructuredLLM, is_rate_limit
+from app.metrics import metrics
 from app.schemas.copilot import (
+    ApprovalChange,
+    ApprovalPreview,
     ChatMessage,
     CopilotChatRequest,
     CopilotHistory,
@@ -46,21 +50,22 @@ from app.services import career
 from app.services.gemini import get_chat_model
 from app.services.memory import UserMemory, open_user_memory
 from app.services.storage import WorkspaceStore
+from app.services.workspace import WorkspaceError
 
 logger = logging.getLogger(__name__)
 
 
-class CopilotAwaitingApprovalError(AgentRuntimeError):
+class CopilotAwaitingApprovalError(CopilotError):
     status_code = 409
     code = "COPILOT_AWAITING_APPROVAL"
 
 
-class CopilotNotAwaitingApprovalError(AgentRuntimeError):
+class CopilotNotAwaitingApprovalError(CopilotError):
     status_code = 409
     code = "COPILOT_NOT_AWAITING_APPROVAL"
 
 
-class CopilotUnavailableError(AgentRuntimeError):
+class CopilotUnavailableError(CopilotError):
     status_code = 503
     code = "LLM_UNAVAILABLE"
 
@@ -112,7 +117,7 @@ class CopilotRuntime:
             config,
             context,
         )
-        turn = await self._turn(config, thread_id, before)
+        turn = await self._turn(config, thread_id, before, owner_id)
         logger.info(
             "copilot.chat thread=%s mode=%s status=%s tools=%s latency_ms=%.0f",
             thread_id,
@@ -129,7 +134,7 @@ class CopilotRuntime:
         config = self._config(owner_id, thread_id)
         snapshot = await self.graph.aget_state(config)
         if not snapshot.values:
-            raise AgentThreadNotFoundError("Conversation not found.")
+            raise CopilotThreadNotFoundError("Conversation not found.")
         pending = {item.id for item in snapshot.interrupts}
         if not pending:
             raise CopilotNotAwaitingApprovalError("Nothing is waiting for approval.")
@@ -151,13 +156,20 @@ class CopilotRuntime:
 
         context = await self._context(owner_id, snapshot.values.get("resume_id"))
         before = len(snapshot.values.get("messages") or [])
+        logger.info(
+            "copilot.approval thread=%s decisions=%s",
+            thread_id,
+            sorted(answer["type"] for answer in answers.values()),
+        )
+        for answer in answers.values():
+            metrics.inc("copilot_approvals_total", decision=str(answer["type"]))
         await self._invoke(Command(resume=answers), config, context)
-        return await self._turn(config, thread_id, before)
+        return await self._turn(config, thread_id, before, owner_id)
 
     async def history(self, thread_id: str, owner_id: str | None) -> CopilotHistory:
         snapshot = await self.graph.aget_state(self._config(owner_id, thread_id))
         if not snapshot.values:
-            raise AgentThreadNotFoundError("Conversation not found.")
+            raise CopilotThreadNotFoundError("Conversation not found.")
         messages: list[ChatMessage] = []
         for message in snapshot.values.get("messages") or []:
             if isinstance(message, HumanMessage):
@@ -168,7 +180,7 @@ class CopilotRuntime:
             thread_id=thread_id,
             resume_id=snapshot.values.get("resume_id"),
             messages=messages,
-            pending_approvals=_pending(snapshot),
+            pending_approvals=await self._with_previews(_pending(snapshot), owner_id),
         )
 
     def close(self) -> None:
@@ -188,10 +200,12 @@ class CopilotRuntime:
         except (ModelError, GenAIError) as exc:
             if is_rate_limit(exc):
                 logger.warning("copilot.rate_limited error=%s", type(exc).__name__)
+                metrics.inc("model_errors_total", kind="rate_limited")
                 raise CopilotRateLimitedError(
                     "The AI service is over its usage quota. Please try again later."
                 ) from exc
             logger.warning("copilot.model_error error=%s", type(exc).__name__)
+            metrics.inc("model_errors_total", kind="unavailable")
             raise CopilotUnavailableError(
                 "The AI service is temporarily unavailable. Please try again."
             ) from exc
@@ -214,11 +228,13 @@ class CopilotRuntime:
             profile=profile,
         )
 
-    async def _turn(self, config: dict[str, Any], thread_id: str, before: int) -> CopilotTurn:
+    async def _turn(
+        self, config: dict[str, Any], thread_id: str, before: int, owner_id: str | None
+    ) -> CopilotTurn:
         snapshot = await self.graph.aget_state(config)
         messages = list(snapshot.values.get("messages") or [])[before:]
         trace, artifacts = _trace(messages)
-        pending = _pending(snapshot)
+        pending = await self._with_previews(_pending(snapshot), owner_id)
         final = next(
             (
                 m.text
@@ -235,6 +251,7 @@ class CopilotRuntime:
         else:
             status = CopilotStatus.FAILED
             final = "I couldn't finish that request. Please try again or rephrase it."
+        metrics.inc("copilot_turns_total", status=status.value, mode=self.mode)
         notices = list(dict.fromkeys(str(n) for n in artifacts.pop(NOTICES, [])))
         return CopilotTurn(
             thread_id=thread_id,
@@ -246,6 +263,89 @@ class CopilotRuntime:
             pending_approvals=pending,
             mode=self.mode,
         )
+
+    async def _with_previews(
+        self, approvals: list[PendingApproval], owner_id: str | None
+    ) -> list[PendingApproval]:
+        return [
+            item.model_copy(update={"preview": await approval_preview(self.store, item, owner_id)})
+            for item in approvals
+        ]
+
+
+async def approval_preview(
+    store: WorkspaceStore, approval: PendingApproval, owner_id: str | None
+) -> ApprovalPreview | None:
+    """Build the before/after view from stored data, owner-scoped.
+
+    The model only supplies an ID; what the user sees is read from storage, so a
+    confused or manipulated model cannot misdescribe the change it asks to make.
+    """
+
+    args = approval.args
+    try:
+        if approval.tool == "apply_resume_improvements":
+            improvement = await career.get_improvement(
+                store, str(args.get("improvement_id") or ""), owner_id
+            )
+            indexes = args.get("accepted_indexes")
+            chosen = list(enumerate(improvement.rewrites))
+            if isinstance(indexes, list):
+                wanted = {i for i in indexes if isinstance(i, int)}
+                chosen = [(i, r) for i, r in chosen if i in wanted]
+            notes = [f"Creates resume version {improvement.base_parse_version + 1}+; "
+                     "earlier versions are kept."]  # fmt: skip
+            if improvement.status.value != "proposed":
+                notes.insert(0, f"This proposal is already {improvement.status.value}.")
+            if any(r.needs_metric for _, r in chosen):
+                notes.append("Some rewrites contain placeholders like [X]; fill them in on "
+                             "the Review screen.")  # fmt: skip
+            return ApprovalPreview(
+                title=f"Apply {len(chosen)} resume rewrite(s)",
+                changes=[
+                    ApprovalChange(
+                        label=f"#{i} {r.entry_label}", before=r.original, after=r.rewritten
+                    )
+                    for i, r in chosen
+                ],  # fmt: skip
+                notes=notes,
+            )
+        if approval.tool == "accept_roadmap":
+            roadmap = await career.get_roadmap(store, str(args.get("roadmap_id") or ""), owner_id)
+            current = [
+                item
+                for item in await store.list_artifacts(
+                    ArtifactKind.ROADMAP, owner_id=owner_id, resume_id=roadmap.resume_id, limit=50
+                )
+                if item.get("status") == "accepted" and item.get("roadmap_id") != roadmap.roadmap_id
+            ]
+            before = (
+                f"Roadmap v{current[0].get('version')} ({current[0].get('weeks')} weeks)"
+                if current
+                else "No active roadmap"
+            )
+            return ApprovalPreview(
+                title="Make this roadmap your active plan",
+                changes=[
+                    ApprovalChange(
+                        label="Active roadmap",
+                        before=before,
+                        after=(
+                            f"Roadmap v{roadmap.version}: {roadmap.weeks} weeks, "
+                            f"{roadmap.hours_per_week:g} h/week, {len(roadmap.items)} skills"
+                        ),
+                    )
+                ],
+                notes=(
+                    ["The current active roadmap will be marked superseded."] if current else []
+                ),
+            )
+    except WorkspaceError:
+        return ApprovalPreview(
+            title="Nothing to change",
+            notes=["The item this approval refers to was not found, so approving will fail."],
+        )
+    return None
 
 
 def _trace(messages: list[Any]) -> tuple[list[TraceStep], dict[str, Any]]:

@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from app.graph.checkpointing import reconcile_ttl_index
+from app.copilot.checkpointing import reconcile_ttl_index
 
 
 class FakeCollection:

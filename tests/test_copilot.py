@@ -7,8 +7,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
 
 from app.copilot.agents import build_copilot_graph
+from app.copilot.errors import CopilotThreadNotFoundError
 from app.copilot.runtime import CopilotAwaitingApprovalError, CopilotRuntime
-from app.graph.runtime import AgentThreadNotFoundError
 from app.schemas.career import BulletRewriteDraft, BulletRewriteSetDraft
 from app.schemas.copilot import (
     ApprovalDecision,
@@ -133,7 +133,18 @@ async def test_applying_improvements_pauses_for_approval_then_applies() -> None:
     approval = paused.pending_approvals[0]
     assert approval.tool == "apply_resume_improvements"
     assert approval.args["improvement_id"] == improvement_id
-    assert (await workspace.get_resume_bundle(store, resume_id)).parse_version == 1
+    # The user sees the exact before/after text, read from storage.
+    proposal = await career.get_improvement(store, improvement_id, OWNER)
+    assert approval.preview is not None
+    change = approval.preview.changes[0]
+    assert (change.before, change.after) == (
+        proposal.rewrites[0].original,
+        proposal.rewrites[0].rewritten,
+    )
+    assert any("placeholder" in note for note in approval.preview.notes)
+    history = await runtime.history(paused.thread_id, OWNER)
+    assert history.pending_approvals[0].preview == approval.preview
+    assert (await store.get_resume(resume_id)).parse_version == 1
 
     with pytest.raises(CopilotAwaitingApprovalError):
         await runtime.chat(CopilotChatRequest(message="hi", thread_id=paused.thread_id), OWNER)
@@ -147,7 +158,7 @@ async def test_applying_improvements_pauses_for_approval_then_applies() -> None:
     )
     assert done.status is CopilotStatus.COMPLETED
     assert done.message == "Applied."
-    assert (await workspace.get_resume_bundle(store, resume_id)).parse_version == 2
+    assert (await store.get_resume(resume_id)).parse_version == 2
 
 
 async def test_rejected_approval_changes_nothing() -> None:
@@ -179,7 +190,7 @@ async def test_rejected_approval_changes_nothing() -> None:
         OWNER,
     )
     assert done.status is CopilotStatus.COMPLETED
-    assert (await workspace.get_resume_bundle(store, resume_id)).parse_version == 1
+    assert (await store.get_resume(resume_id)).parse_version == 1
     # The model was told the tool did not run.
     assert "Not yet" in model.received[-1][-1].text
 
@@ -199,7 +210,7 @@ async def test_threads_are_isolated_per_owner_and_resume_persists_across_turns()
 
     history = await runtime.history(first.thread_id, OWNER)
     assert [m.role for m in history.messages] == ["user", "assistant", "user", "assistant"]
-    with pytest.raises(AgentThreadNotFoundError):
+    with pytest.raises(CopilotThreadNotFoundError):
         await runtime.history(first.thread_id, "user_b")
 
 
@@ -342,3 +353,86 @@ async def test_snapshot_fallback_notice_reaches_the_user_even_if_the_model_omits
     assert turn.message == "Here are some jobs."
     assert turn.notices and "saved snapshot" in turn.notices[0]
     assert "notices" not in turn.artifacts
+
+
+async def test_interview_answers_are_graded_against_the_stored_current_question() -> None:
+    from app.schemas.career import (
+        AnswerEvaluationDraft,
+        Difficulty,
+        InterviewQuestionDraft,
+        InterviewQuestionSetDraft,
+        QuestionCategory,
+        RubricScore,
+    )
+    from app.schemas.common import RoleFamily
+
+    # The model passes only the answer: no session or question IDs to get wrong.
+    runtime, store, resume_id, _ = await _setup(
+        "single",
+        {
+            "supervisor": [
+                call("evaluate_interview_answer", answer="An index speeds up lookups."),
+                say("Graded."),
+                call("evaluate_interview_answer", answer="Transactions are atomic units."),
+                say("Graded again."),
+            ]
+        },
+    )
+    runtime.llm = FakeLLM(
+        {
+            InterviewQuestionSetDraft: InterviewQuestionSetDraft(
+                questions=[
+                    InterviewQuestionDraft(
+                        question=f"Question {i}?",
+                        category=QuestionCategory.DBMS,
+                        difficulty=Difficulty.EASY,
+                        why_relevant="relevant",
+                    )
+                    for i in range(2)
+                ]
+            ),
+            AnswerEvaluationDraft: AnswerEvaluationDraft(
+                rubric=RubricScore(correctness=4, completeness=4, clarity=4, problem_solving=4)
+            ),
+        }
+    )
+    session = await career.start_interview(
+        store, runtime.llm, owner_id=OWNER, resume_id=resume_id,
+        role_family=RoleFamily.BACKEND, count=2,
+    )  # fmt: skip
+    first = await runtime.chat(
+        CopilotChatRequest(message="An index speeds up lookups.", resume_id=resume_id), OWNER
+    )
+    await runtime.chat(
+        CopilotChatRequest(message="Transactions are atomic units.", thread_id=first.thread_id),
+        OWNER,
+    )
+    stored = await career.get_interview(store, session.session_id, OWNER)
+    assert [e.question_id for e in stored.evaluations] == [
+        q.question_id for q in session.questions
+    ]  # graded in order, each exactly once
+
+
+async def test_specialist_reports_tool_failures_explicitly() -> None:
+    import json
+
+    runtime, _, resume_id, models = await _setup(
+        "multi",
+        {
+            "supervisor": [
+                call("interview_agent", task="Grade: indexes speed up reads."),
+                say("Interview not started."),
+            ],
+            "interview_agent": [
+                call("evaluate_interview_answer", answer="indexes speed up reads"),
+                say("No interview yet."),
+            ],
+            "resume_agent": [],
+            "job_market_agent": [],
+            "learning_agent": [],
+        },
+    )
+    await runtime.chat(CopilotChatRequest(message="grade me", resume_id=resume_id), OWNER)
+    report = json.loads(models["supervisor"].received[1][-1].text)
+    assert report["status"] == "partial"
+    assert report["errors"] and "No mock interview" in report["errors"][0]

@@ -4,7 +4,7 @@ from typing import Annotated, cast
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 
-from app.api.deps import get_owner_id, get_workspace_store
+from app.api.deps import LLMBudget, get_owner_id, get_workspace_store
 from app.intelligence.generation.llm import StructuredLLM
 from app.intelligence.jd.upload import MAX_JD_BYTES
 from app.schemas.api import JobSummary
@@ -33,7 +33,7 @@ async def search_jobs(payload: JobSearchRequest) -> JobSearchResult:
     return await career.search_jobs(payload)
 
 
-@router.post("/fit", response_model=JobFitReport)
+@router.post("/fit", response_model=JobFitReport, dependencies=[LLMBudget])
 async def job_fit(
     payload: JobFitRequest,
     store: Store,
@@ -50,7 +50,7 @@ async def job_fit(
     )
 
 
-@router.post("/upload", response_model=UploadedJD)
+@router.post("/upload", response_model=UploadedJD, dependencies=[LLMBudget])
 async def upload_jd(
     store: Store,
     owner: Owner,

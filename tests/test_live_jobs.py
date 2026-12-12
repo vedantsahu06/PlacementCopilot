@@ -189,10 +189,10 @@ async def test_ats_match_and_skill_gap_run_against_live_postings() -> None:
     found = await svc.search(JobSearchRequest(text="backend engineer"))
     jd_id = found.jobs[0].id
 
-    ats = await workspace.run_ats(store, resume_id, RoleFamily.FRONTEND, jd_id=jd_id)
+    ats = await workspace.run_ats(store, resume_id, RoleFamily.FRONTEND, owner_id=None, jd_id=jd_id)
     assert ats.target_jd_ids == [jd_id]
     assert ats.target_role_family is RoleFamily.BACKEND  # the posting's family wins
-    match = await workspace.run_match(store, resume_id, jd_id)
+    match = await workspace.run_match(store, resume_id, jd_id, owner_id=None)
     assert match.target_jd_id == jd_id
 
     gap = await career.run_skill_gap(

@@ -5,7 +5,10 @@ demo use) and enforces it on reads, so one user can never load another user's
 artifacts by guessing an ID.
 """
 
+import asyncio
+import functools
 import logging
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -33,6 +36,7 @@ from app.intelligence.generation.roadmap import RoadmapError, generate_roadmap
 from app.intelligence.jd import upload as jd_upload
 from app.intelligence.jd.company_boards import normalize_company_name
 from app.intelligence.jd.live import build_job
+from app.intelligence.jd.retrieval import owner_key
 from app.intelligence.scoring.skill_gap import SkillGapError, compute_skill_gap
 from app.intelligence.taxonomy import load_taxonomy
 from app.schemas.api import ResumeBundle, ResumeCorrections
@@ -60,7 +64,7 @@ from app.schemas.skill_gap import SkillGapReport
 from app.services import catalog, workspace
 from app.services.company_boards import BoardFetchError, company_profile
 from app.services.live_jobs import family_profiles, get_live_jobs
-from app.services.retrieval import get_jd_retriever
+from app.services.retrieval import get_jd_retriever, index_postings
 from app.services.storage import WorkspaceStore
 from app.services.workspace import WorkspaceError
 
@@ -75,6 +79,13 @@ class ArtifactNotFoundError(WorkspaceError):
 class CareerInputError(WorkspaceError):
     status_code = 422
     code = "INVALID_REQUEST"
+
+
+class ArtifactConflictError(WorkspaceError):
+    """The artifact kept changing underneath a state transition; the client may retry."""
+
+    status_code = 409
+    code = "CONFLICT"
 
 
 class LLMUnavailableError(WorkspaceError):
@@ -128,24 +139,61 @@ async def _load(
     return payload
 
 
+# Attempts for a compare-and-set transition before giving up with a 409.
+_CAS_ATTEMPTS = 5
+
+
+async def _load_versioned(
+    store: WorkspaceStore, kind: ArtifactKind, artifact_id: str, owner_id: str | None
+) -> tuple[dict[str, Any], int]:
+    found = await store.get_artifact_versioned(kind, artifact_id)
+    if found is None or found[1] != owner_id:
+        raise ArtifactNotFoundError(f"{kind.value.replace('_', ' ').capitalize()} not found.")
+    return found[0], found[2]
+
+
+async def _replace_if(
+    store: WorkspaceStore,
+    kind: ArtifactKind,
+    artifact_id: str,
+    model: Any,
+    *,
+    owner_id: str | None,
+    rev: int,
+) -> bool:
+    return await store.replace_artifact_if(
+        kind, artifact_id, model.model_dump(mode="json"), owner_id=owner_id, expected_rev=rev
+    )
+
+
 async def resume_for_owner(
     store: WorkspaceStore, resume_id: str, owner_id: str | None
 ) -> ResumeBundle:
-    bundle = await workspace.get_resume_bundle(store, resume_id)
-    if bundle.resume.owner_id != owner_id:
-        raise workspace.ResumeNotFoundError("Resume not found.")
-    return bundle
+    """Kept as the career-layer name; the ownership check lives in the workspace."""
+
+    return await workspace.get_resume_bundle(store, resume_id, owner_id=owner_id)
 
 
 # --- retrieval ---------------------------------------------------------------------
 
 
-def retrieve_jds(query: JDQuery) -> RetrievalResult:
-    return get_jd_retriever().retrieve(query)
+async def retrieve_jds(query: JDQuery, *, owner_id: str | None = None) -> RetrievalResult:
+    """Find postings for a query: the shared corpus and live postings, plus JDs this
+    owner uploaded (never another user's).
+
+    Semantic retrieval embeds the query with a blocking Gemini call and queries
+    Chroma synchronously, so it runs in a worker thread."""
+
+    retriever = get_jd_retriever()
+    return await asyncio.to_thread(
+        functools.partial(retriever.retrieve, query, owner=owner_key(owner_id))
+    )
 
 
 async def resolve_targets(
+    store: WorkspaceStore,
     *,
+    owner_id: str | None,
     role_family: RoleFamily,
     seniority: Seniority | None = None,
     jd_ids: list[str] | None = None,
@@ -155,7 +203,7 @@ async def resolve_targets(
     """Explicit IDs win; then live postings for the family; then the saved snapshot."""
 
     if jd_ids:
-        jobs = [await workspace.get_job_or_404(jd_id) for jd_id in dict.fromkeys(jd_ids)]
+        jobs = [await job_for_owner(store, jd_id, owner_id) for jd_id in dict.fromkeys(jd_ids)]
         wrong = [job.id for job in jobs if job.role_family != role_family]
         if wrong:
             raise workspace.TargetMismatchError(
@@ -175,10 +223,16 @@ async def resolve_targets(
             return jobs[:top_k]
 
     if query:
-        result_c = retrieve_jds(
-            JDQuery(text=query, role_family=role_family, seniority=seniority, top_k=top_k)
+        result_c = await retrieve_jds(
+            JDQuery(text=query, role_family=role_family, seniority=seniority, top_k=top_k),
+            owner_id=owner_id,
         )
-        jobs = [job for r in result_c.results if (job := catalog.get_job(r.jd_id)) is not None]
+        jobs = []
+        for item in result_c.results:
+            try:
+                jobs.append(await job_for_owner(store, item.jd_id, owner_id))
+            except workspace.JobNotFoundError:
+                continue  # an expired live posting still in the index
         if jobs:
             return jobs
     return list(await workspace.select_ats_targets(role_family, seniority=seniority))
@@ -208,8 +262,8 @@ async def job_fit(
 
     bundle = await resume_for_owner(store, resume_id, owner_id)
     job = await job_for_owner(store, jd_id, owner_id)
-    ats = await workspace.run_ats(store, resume_id, job.role_family, job=job)
-    match = await workspace.run_match(store, resume_id, jd_id, job=job)
+    ats = await workspace.run_ats(store, resume_id, job.role_family, owner_id=owner_id, job=job)
+    match = await workspace.run_match(store, resume_id, jd_id, owner_id=owner_id, job=job)
     company, company_reason = await company_context(
         job,
         {mention.skill_id for mention in bundle.parse.skills},
@@ -314,7 +368,8 @@ async def upload_jd(
             }
             warnings.append("Text was read from the image by AI; check that it looks right.")
         else:
-            raw = jd_upload.document_text(kind, filename or "", content)
+            # PDF/DOCX extraction is CPU-bound.
+            raw = await asyncio.to_thread(jd_upload.document_text, kind, filename or "", content)
         read_as = kind.value
     elif text and text.strip():
         raw, read_as = text, "text"
@@ -348,6 +403,8 @@ async def upload_jd(
         ArtifactKind.UPLOADED_JD, jd_id, job.model_dump(mode="json"),
         owner_id=owner_id, resume_id=None,
     )  # fmt: skip
+    # Searchable afterwards, by this owner only. Best effort: never fails the upload.
+    await index_postings([job], owner=owner_key(owner_id))
     return UploadedJD(
         jd_id=jd_id,
         job=catalog.job_summary(job),
@@ -419,7 +476,12 @@ async def run_skill_gap(
 ) -> SkillGapReport:
     bundle = await resume_for_owner(store, resume_id, owner_id)
     targets = await resolve_targets(
-        role_family=role_family, seniority=seniority, jd_ids=jd_ids, query=query
+        store,
+        owner_id=owner_id,
+        role_family=role_family,
+        seniority=seniority,
+        jd_ids=jd_ids,
+        query=query,
     )
     try:
         report = compute_skill_gap(
@@ -510,26 +572,65 @@ async def get_roadmap(store: WorkspaceStore, roadmap_id: str, owner_id: str | No
 async def set_roadmap_status(
     store: WorkspaceStore, roadmap_id: str, owner_id: str | None, status: RoadmapStatus
 ) -> Roadmap:
-    roadmap = await get_roadmap(store, roadmap_id, owner_id)
+    """Change a roadmap's status. Accepting supersedes the resume's other accepted roadmap.
+
+    Each write is a compare-and-set, so a concurrent change is never overwritten. If two
+    roadmaps are accepted at once, both callers settle on the same winner (the latest
+    `accepted_at`, then the highest ID) and supersede the rest, leaving exactly one.
+    Idempotent: setting the current status again returns the roadmap unchanged.
+    """
+
+    kind = ArtifactKind.ROADMAP
+    for _ in range(_CAS_ATTEMPTS):
+        payload, rev = await _load_versioned(store, kind, roadmap_id, owner_id)
+        roadmap = Roadmap.model_validate(payload)
+        if roadmap.status is status:
+            return roadmap
+        update: dict[str, Any] = {"status": status}
+        if status is RoadmapStatus.ACCEPTED:
+            update["accepted_at"] = datetime.now(UTC)
+        updated = roadmap.model_copy(update=update)
+        if await _replace_if(store, kind, roadmap_id, updated, owner_id=owner_id, rev=rev):
+            break
+    else:
+        raise ArtifactConflictError("The roadmap is being changed elsewhere. Try again.")
+
     if status is RoadmapStatus.ACCEPTED:
-        # Only one accepted roadmap per resume: older accepted ones are superseded.
-        for item in await store.list_artifacts(
-            ArtifactKind.ROADMAP, owner_id=owner_id, resume_id=roadmap.resume_id, limit=50
-        ):
-            if item.get("status") == RoadmapStatus.ACCEPTED and item["roadmap_id"] != roadmap_id:
-                older = Roadmap.model_validate(item).model_copy(
-                    update={"status": RoadmapStatus.SUPERSEDED}
-                )
-                await _save(
-                    store, ArtifactKind.ROADMAP, older.roadmap_id or "", older,
-                    owner_id=owner_id, resume_id=older.resume_id,
-                )  # fmt: skip
-    updated = roadmap.model_copy(update={"status": status})
-    await _save(
-        store, ArtifactKind.ROADMAP, roadmap_id, updated,
-        owner_id=owner_id, resume_id=roadmap.resume_id,
-    )  # fmt: skip
+        await _settle_accepted_roadmap(store, owner_id, roadmap.resume_id)
+        return await get_roadmap(store, roadmap_id, owner_id)
     return updated
+
+
+async def _settle_accepted_roadmap(
+    store: WorkspaceStore, owner_id: str | None, resume_id: str
+) -> None:
+    """Keep one accepted roadmap per resume: supersede all but the latest acceptance."""
+
+    kind = ArtifactKind.ROADMAP
+    accepted = [
+        Roadmap.model_validate(item)
+        for item in await store.list_artifacts(
+            kind, owner_id=owner_id, resume_id=resume_id, limit=100
+        )
+        if item.get("status") == RoadmapStatus.ACCEPTED
+    ]
+    if len(accepted) < 2:
+        return
+    epoch = datetime.min.replace(tzinfo=UTC)
+    keep = max(accepted, key=lambda r: (r.accepted_at or epoch, r.roadmap_id or ""))
+    for other in accepted:
+        if other.roadmap_id == keep.roadmap_id or not other.roadmap_id:
+            continue
+        for _ in range(_CAS_ATTEMPTS):
+            payload, rev = await _load_versioned(store, kind, other.roadmap_id, owner_id)
+            current = Roadmap.model_validate(payload)
+            if current.status is not RoadmapStatus.ACCEPTED:
+                break
+            superseded = current.model_copy(update={"status": RoadmapStatus.SUPERSEDED})
+            if await _replace_if(
+                store, kind, other.roadmap_id, superseded, owner_id=owner_id, rev=rev
+            ):
+                break
 
 
 # --- resume feedback and improvements ------------------------------------------------
@@ -545,7 +646,9 @@ async def create_feedback(
     seniority: Seniority | None = None,
 ) -> ResumeFeedback:
     bundle = await resume_for_owner(store, resume_id, owner_id)
-    ats = await workspace.run_ats(store, resume_id, role_family, seniority=seniority)
+    ats = await workspace.run_ats(
+        store, resume_id, role_family, owner_id=owner_id, seniority=seniority
+    )
     gap = await run_skill_gap(
         store, resume_id, owner_id=owner_id, role_family=role_family, seniority=seniority
     )
@@ -619,44 +722,84 @@ async def decide_improvement(
 ) -> ResumeImprovement:
     """Apply (all or selected) rewrites as a new parse version, or reject them.
 
-    Idempotent: deciding an already-decided proposal returns it unchanged.
+    Idempotent and race-safe: the decision first claims the proposal with a
+    compare-and-set on its revision, so of two concurrent approvals exactly one writes a
+    new parse version; the other gets the decided proposal back. Deciding an
+    already-decided proposal returns it unchanged.
     """
 
-    improvement = await get_improvement(store, improvement_id, owner_id)
-    if improvement.status is not ImprovementStatus.PROPOSED:
-        return improvement
-    if not approved:
-        updated = improvement.model_copy(update={"status": ImprovementStatus.REJECTED})
-    else:
-        chosen = improvement.rewrites
-        if accepted_indexes is not None:
-            bad = [i for i in accepted_indexes if not 0 <= i < len(improvement.rewrites)]
-            if bad:
-                raise CareerInputError(f"Unknown rewrite indexes: {bad}")
-            chosen = [improvement.rewrites[i] for i in dict.fromkeys(accepted_indexes)]
-        if not chosen:
-            raise CareerInputError("Select at least one rewrite to apply.")
-        bundle = await resume_for_owner(store, improvement.resume_id, owner_id)
-        try:
-            payload = apply_rewrites(bundle.parse, chosen)
-            corrections = ResumeCorrections.model_validate(payload)
-        except ResumeReviewError as exc:
-            raise CareerInputError(str(exc)) from exc
-        except ValidationError as exc:
-            raise CareerInputError("The rewrites produced an invalid resume.") from exc
+    kind = ArtifactKind.RESUME_IMPROVEMENT
+    for _ in range(_CAS_ATTEMPTS):
+        payload, rev = await _load_versioned(store, kind, improvement_id, owner_id)
+        improvement = ResumeImprovement.model_validate(payload)
+        if improvement.status is not ImprovementStatus.PROPOSED:
+            return improvement
+        if not approved:
+            rejected = improvement.model_copy(update={"status": ImprovementStatus.REJECTED})
+            if await _replace_if(store, kind, improvement_id, rejected, owner_id=owner_id, rev=rev):
+                logger.info("improvement.decided id=%s decision=rejected", improvement_id)
+                return rejected
+            continue
+        return await _apply_improvement(
+            store, improvement, rev, owner_id=owner_id, accepted_indexes=accepted_indexes
+        )
+    raise ArtifactConflictError("This proposal is being decided elsewhere. Try again.")
+
+
+async def _apply_improvement(
+    store: WorkspaceStore,
+    improvement: ResumeImprovement,
+    rev: int,
+    *,
+    owner_id: str | None,
+    accepted_indexes: list[int] | None,
+) -> ResumeImprovement:
+    kind = ArtifactKind.RESUME_IMPROVEMENT
+    improvement_id = improvement.improvement_id or ""
+    # Validate before claiming, so a bad request changes nothing.
+    chosen = improvement.rewrites
+    if accepted_indexes is not None:
+        bad = [i for i in accepted_indexes if not 0 <= i < len(improvement.rewrites)]
+        if bad:
+            raise CareerInputError(f"Unknown rewrite indexes: {bad}")
+        chosen = [improvement.rewrites[i] for i in dict.fromkeys(accepted_indexes)]
+    if not chosen:
+        raise CareerInputError("Select at least one rewrite to apply.")
+    bundle = await resume_for_owner(store, improvement.resume_id, owner_id)
+    try:
+        payload = apply_rewrites(bundle.parse, chosen)
+        corrections = ResumeCorrections.model_validate(payload)
+    except ResumeReviewError as exc:
+        raise CareerInputError(str(exc)) from exc
+    except ValidationError as exc:
+        raise CareerInputError("The rewrites produced an invalid resume.") from exc
+
+    # Claim the proposal. Only one caller can move it off this revision.
+    claimed = improvement.model_copy(update={"status": ImprovementStatus.APPLIED})
+    if not await _replace_if(store, kind, improvement_id, claimed, owner_id=owner_id, rev=rev):
+        # Another decision won; report what it decided.
+        return await get_improvement(store, improvement_id, owner_id)
+    try:
         applied = await workspace.apply_resume_corrections(
-            store, improvement.resume_id, corrections
+            store, improvement.resume_id, corrections, owner_id=owner_id
         )
-        updated = improvement.model_copy(
-            update={
-                "status": ImprovementStatus.APPLIED,
-                "applied_parse_version": applied.parse_version,
-            }
+    except Exception:
+        # Release the claim so the user can try again, then surface the failure.
+        released = await _replace_if(
+            store, kind, improvement_id, improvement, owner_id=owner_id, rev=rev + 1
         )
-    await _save(
-        store, ArtifactKind.RESUME_IMPROVEMENT, improvement_id, updated,
-        owner_id=owner_id, resume_id=improvement.resume_id,
-    )  # fmt: skip
+        logger.exception(
+            "improvement.apply_failed id=%s claim_released=%s", improvement_id, released
+        )
+        raise
+    updated = claimed.model_copy(update={"applied_parse_version": applied.parse_version})
+    if not await _replace_if(store, kind, improvement_id, updated, owner_id=owner_id, rev=rev + 1):
+        logger.error("improvement.record_failed id=%s", improvement_id)
+    logger.info(
+        "improvement.decided id=%s decision=applied parse_version=%s",
+        improvement_id,
+        applied.parse_version,
+    )
     return updated
 
 
@@ -669,14 +812,32 @@ async def start_interview(
     *,
     owner_id: str | None,
     resume_id: str,
-    role_family: RoleFamily,
+    role_family: RoleFamily | None,
     seniority: Seniority | None = None,
     count: int = 6,
     categories: list[QuestionCategory] | None = None,
     focus_skill_ids: list[str] | None = None,
+    jd_id: str | None = None,
 ) -> InterviewSession:
+    """Start a mock interview for a role family, or for one posting with ``jd_id``.
+
+    For a posting, questions focus on what that posting requires: the required skills
+    the candidate has (to probe depth) and the ones they lack (to prepare)."""
+
     bundle = await resume_for_owner(store, resume_id, owner_id)
+    posting: JobDescription | None = None
+    if jd_id:
+        posting = await job_for_owner(store, jd_id, owner_id)
+        role_family = role_family or posting.role_family
+        seniority = seniority or posting.seniority
+    if role_family is None:
+        raise CareerInputError("Choose a role family or a job posting.")
     focus = list(focus_skill_ids or [])
+    if not focus and posting is not None:
+        have = {m.skill_id for m in bundle.parse.skills}
+        required = list(posting.requirements.required_skills)
+        focus = [s for s in required if s in have][:5] + [s for s in required if s not in have][:5]
+        focus = focus or list(posting.requirements.preferred_skills)[:6]
     if not focus:
         gap = await latest_skill_gap(store, resume_id, owner_id)
         if gap is None or gap.role_family != role_family:
@@ -694,6 +855,7 @@ async def start_interview(
             focus_skill_ids=focus,
             count=count,
             categories=categories,
+            posting=posting,
         )
     except InterviewError as exc:
         raise CareerInputError(str(exc)) from exc
@@ -706,6 +868,8 @@ async def start_interview(
         seniority=seniority,
         focus_skill_ids=focus,
         questions=questions,
+        jd_id=posting.id if posting else None,
+        target_label=f"{posting.role} at {posting.company}" if posting else None,
     )
     await _save(
         store, ArtifactKind.INTERVIEW_SESSION, session.session_id or "", session,
@@ -722,6 +886,24 @@ async def get_interview(
     )
 
 
+async def list_interviews(
+    store: WorkspaceStore, owner_id: str | None, *, resume_id: str | None = None, limit: int = 20
+) -> list[InterviewSession]:
+    items = await store.list_artifacts(
+        ArtifactKind.INTERVIEW_SESSION, owner_id=owner_id, resume_id=resume_id, limit=limit
+    )
+    return [InterviewSession.model_validate(item) for item in items]
+
+
+async def latest_interview(
+    store: WorkspaceStore, resume_id: str, owner_id: str | None
+) -> InterviewSession | None:
+    items = await store.list_artifacts(
+        ArtifactKind.INTERVIEW_SESSION, owner_id=owner_id, resume_id=resume_id, limit=1
+    )
+    return InterviewSession.model_validate(items[0]) if items else None
+
+
 async def answer_interview(
     store: WorkspaceStore,
     llm: StructuredLLM,
@@ -731,7 +913,13 @@ async def answer_interview(
     question_id: str,
     answer: str,
 ) -> tuple[InterviewSession, AnswerEvaluation]:
-    session = await get_interview(store, session_id, owner_id)
+    """Grade one answer. Each question is graded once, even under concurrent submits:
+    the evaluation is appended with a compare-and-set, re-checking the session each
+    time, so a concurrent answer to another question is kept, not overwritten."""
+
+    kind = ArtifactKind.INTERVIEW_SESSION
+    payload, rev = await _load_versioned(store, kind, session_id, owner_id)
+    session = InterviewSession.model_validate(payload)
     question = next((q for q in session.questions if q.question_id == question_id), None)
     if question is None:
         raise ArtifactNotFoundError("Question not found in this interview session.")
@@ -741,9 +929,12 @@ async def answer_interview(
         evaluation = await evaluate_answer(llm, question, answer)
     except GenerationError as exc:
         raise _llm_error(exc) from exc
-    session = session.model_copy(update={"evaluations": [*session.evaluations, evaluation]})
-    await _save(
-        store, ArtifactKind.INTERVIEW_SESSION, session_id, session,
-        owner_id=owner_id, resume_id=session.resume_id,
-    )  # fmt: skip
-    return session, evaluation
+    for _ in range(_CAS_ATTEMPTS):
+        if any(item.question_id == question_id for item in session.evaluations):
+            raise CareerInputError("This question has already been answered.")
+        updated = session.model_copy(update={"evaluations": [*session.evaluations, evaluation]})
+        if await _replace_if(store, kind, session_id, updated, owner_id=owner_id, rev=rev):
+            return updated, evaluation
+        payload, rev = await _load_versioned(store, kind, session_id, owner_id)
+        session = InterviewSession.model_validate(payload)
+    raise ArtifactConflictError("The interview session is being changed elsewhere. Try again.")

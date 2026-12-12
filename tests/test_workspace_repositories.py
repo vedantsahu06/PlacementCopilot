@@ -129,6 +129,7 @@ async def test_resume_repository_ensures_named_indexes() -> None:
     assert {kwargs["name"] for _, kwargs in resumes.indexes} == {
         "ix_resume_sha256",
         "ix_resume_created_at",
+        "ix_resume_owner_created",
     }
     assert {kwargs["name"] for _, kwargs in parses.indexes} == {"uq_resume_parse_version"}
     unique_index = next(

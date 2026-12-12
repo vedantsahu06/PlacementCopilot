@@ -9,6 +9,7 @@ import {
   FileCheck2,
   Github,
   LockKeyhole,
+  LogOut,
   Map as MapIcon,
   MessagesSquare,
   Route,
@@ -26,7 +27,7 @@ import { AtsView, type AtsTarget } from "@/components/ats-view";
 import { CompareView } from "@/components/compare-view";
 import { CopilotView } from "@/components/copilot-view";
 import { InterviewView } from "@/components/interview-view";
-import { JobsView } from "@/components/jobs-view";
+import { JobsView, type InterviewTarget } from "@/components/jobs-view";
 import { RoadmapView } from "@/components/roadmap-view";
 import { InsightsView } from "@/components/insights-view";
 import { MatchView } from "@/components/match-view";
@@ -52,9 +53,13 @@ import {
   type RoleFamily,
 } from "@/lib/api";
 import { emptyRun, type AgentRunOptions, type AgentRunState } from "@/lib/agent-run";
+import { logout, type SessionUser } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 
-const RESUME_KEY = "placement-copilot.resume-id";
+// The last-opened resume ID, remembered per user on this browser (an ID, never content).
+const RESUME_KEY_PREFIX = "placement-copilot.resume-id";
+// Written by builds before sign-in existed; removed so it cannot leak across accounts.
+localStorage.removeItem(RESUME_KEY_PREFIX);
 
 type StepId =
   | "upload"
@@ -83,7 +88,8 @@ const steps: { id: StepId; label: string; short: string; icon: typeof Upload }[]
   { id: "match", label: "Saved-job match", short: "Match", icon: Target },
 ];
 
-export default function App() {
+export default function App({ user }: { user: SessionUser }) {
+  const RESUME_KEY = `${RESUME_KEY_PREFIX}.${user.user_id}`;
   const [step, setStep] = useState<StepId>("upload");
   const [bundle, setBundle] = useState<ResumeBundle | null>(null);
   const [resumeId, setResumeId] = useState<string | null>(() => localStorage.getItem(RESUME_KEY));
@@ -100,6 +106,12 @@ export default function App() {
   const [insightsFamily, setInsightsFamily] = useState<RoleFamily>("backend");
   const [run, setRun] = useState<AgentRunState>(emptyRun);
   const [jobsSelected, setJobsSelected] = useState<string | undefined>(undefined);
+  const [interviewTarget, setInterviewTarget] = useState<InterviewTarget | null>(null);
+
+  function prepareInterview(target: InterviewTarget) {
+    setInterviewTarget(target);
+    go("interview");
+  }
   const runAbort = useRef<AbortController | null>(null);
 
   function startAgents(id: string, options: AgentRunOptions = {}) {
@@ -191,6 +203,27 @@ export default function App() {
       setNotice(null);
     },
   });
+
+  if (restoreQuery.isError && resumeId) {
+    // The remembered resume is gone or not this user's: forget it.
+    localStorage.removeItem(RESUME_KEY);
+    setResumeId(null);
+  }
+
+  function selectResume(id: string) {
+    if (id === activeBundle?.resume.resume_id) {
+      go("agents");
+      return;
+    }
+    runAbort.current?.abort();
+    setRun(emptyRun);
+    setBundle(null);
+    setAtsReport(null);
+    setMatchReport(null);
+    setResumeId(id);
+    localStorage.setItem(RESUME_KEY, id);
+    setNotice("Switched to a saved resume. Run the career agents again for fresh results.");
+  }
 
   const activeBundle = bundle ?? restoreQuery.data ?? null;
   const roles = rolesQuery.data ?? [];
@@ -289,6 +322,20 @@ export default function App() {
             </a>
 
             <div className="flex items-center gap-2">
+              <span className="hidden max-w-48 truncate text-xs text-zinc-500 md:inline" title={user.email}>
+                {user.name || user.email}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  runAbort.current?.abort();
+                  void logout();
+                }}
+                className={buttonVariants({ variant: "ghost", size: "sm" })}
+              >
+                <LogOut />
+                <span className="hidden sm:inline">Sign out</span>
+              </button>
               <Badge variant={readinessBadge.variant} title={storageLabel(ready.data)}>
                 <Database className="size-3" />
                 <span className="hidden sm:inline">{readinessBadge.label}</span>
@@ -385,6 +432,7 @@ export default function App() {
             readyLoading={ready.isPending}
             savedBundle={activeBundle}
             onContinue={() => go("agents")}
+            onSelectResume={selectResume}
           />
         ) : null}
 
@@ -421,6 +469,7 @@ export default function App() {
             bundle={activeBundle}
             roles={roles}
             onUpload={() => go("upload")}
+            onPrepare={prepareInterview}
             initial={
               run.result?.search
                 ? { search: run.result.search, fits: run.result.fits, selectedId: jobsSelected }
@@ -429,7 +478,9 @@ export default function App() {
           />
         ) : null}
 
-        {step === "compare" ? <CompareView bundle={activeBundle} onUpload={() => go("upload")} /> : null}
+        {step === "compare" ? (
+          <CompareView bundle={activeBundle} onUpload={() => go("upload")} onPrepare={prepareInterview} />
+        ) : null}
 
         {step === "roadmap" ? (
           <RoadmapView
@@ -448,6 +499,8 @@ export default function App() {
             onUpload={() => go("upload")}
             initial={run.result?.interview}
             onChange={(interview) => updateResult({ interview })}
+            target={interviewTarget}
+            onClearTarget={() => setInterviewTarget(null)}
           />
         ) : null}
 

@@ -12,6 +12,18 @@ ai_agent/node_modules/
 !.env.example
 backend/.env
 ai_agent/.env
+*.pem
+*.key
+credentials*.json
+service-account*.json
+
+# Personal documents: never commit real resumes, tickets, or IDs.
+# Synthetic samples and test fixtures are allowed explicitly.
+*.pdf
+*.docx
+*.doc
+!web/public/sample-resume.pdf
+!tests/fixtures/**
 
 # Uploads
 
