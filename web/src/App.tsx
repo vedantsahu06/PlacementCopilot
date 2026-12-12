@@ -12,6 +12,7 @@ import {
   Map as MapIcon,
   MessagesSquare,
   Route,
+  ScanSearch,
   ShieldCheck,
   Sparkles,
   Target,
@@ -22,6 +23,7 @@ import { useRef, useState } from "react";
 
 import { AgentsView } from "@/components/agents-view";
 import { AtsView, type AtsTarget } from "@/components/ats-view";
+import { CompareView } from "@/components/compare-view";
 import { CopilotView } from "@/components/copilot-view";
 import { InterviewView } from "@/components/interview-view";
 import { JobsView } from "@/components/jobs-view";
@@ -57,6 +59,7 @@ const RESUME_KEY = "placement-copilot.resume-id";
 type StepId =
   | "upload"
   | "agents"
+  | "compare"
   | "review"
   | "jobs"
   | "ats"
@@ -70,6 +73,7 @@ const steps: { id: StepId; label: string; short: string; icon: typeof Upload }[]
   { id: "upload", label: "Upload resume", short: "Upload", icon: Upload },
   { id: "agents", label: "Career agents", short: "Agents", icon: Sparkles },
   { id: "jobs", label: "Live jobs + ATS", short: "Jobs", icon: Briefcase },
+  { id: "compare", label: "Compare a JD", short: "Compare", icon: ScanSearch },
   { id: "roadmap", label: "Roadmap", short: "Plan", icon: MapIcon },
   { id: "interview", label: "Mock interview", short: "Interview", icon: MessagesSquare },
   { id: "copilot", label: "Copilot", short: "Copilot", icon: Bot },
@@ -194,6 +198,7 @@ export default function App() {
   const stepComplete: Record<StepId, boolean> = {
     upload: Boolean(activeBundle),
     agents: Boolean(run.result),
+    compare: false,
     review: Boolean(activeBundle && activeBundle.parse_version > 1),
     ats: Boolean(atsReport),
     insights: false,
@@ -423,6 +428,8 @@ export default function App() {
             }
           />
         ) : null}
+
+        {step === "compare" ? <CompareView bundle={activeBundle} onUpload={() => go("upload")} /> : null}
 
         {step === "roadmap" ? (
           <RoadmapView

@@ -15,7 +15,7 @@ from pydantic import HttpUrl, ValidationError
 from app.intelligence.jd.extraction import extract_jd_requirements, html_to_text
 from app.intelligence.taxonomy import Taxonomy
 from app.schemas.common import RoleFamily, Seniority, WorkMode
-from app.schemas.jd import JDRequirements, JobDescription
+from app.schemas.jd import JDRequirements, JobDescription, JobSource
 
 LIVE_PREFIX = "live_"
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?;])\s+|\n+|\s+[•·▪]\s*")
@@ -48,6 +48,29 @@ _JUNIOR_TITLE = re.compile(
 )
 
 
+# Engineering level in the title: "SDE 2", "Software Engineer II", "Developer-3".
+_LEVEL_TITLE = re.compile(r"\b(?:sde|swe|engineer|developer)\s*[-–]?\s*(iii|ii|i|[1-3])\b", re.I)
+_LEVELS = {"i": Seniority.JUNIOR, "1": Seniority.JUNIOR, "ii": Seniority.MID, "2": Seniority.MID,
+           "iii": Seniority.SENIOR, "3": Seniority.SENIOR}  # fmt: skip
+# A title must name a technical role before its keywords are trusted: "Area Collection
+# Manager (Frontend)" or "Account Director - Agentic AI" are not engineering roles.
+_TECH_TITLE = re.compile(
+    r"engineer|developer|\bsde|\bswe\b|programmer|architect|scientist|devops|\bsre\b|"
+    r"\bqa\b|tester|\btest\b|automation|\bml\b|machine learning|\bdata\b|analyst|security|"
+    r"administrator|\bit\b|network|firmware|embedded|technical lead|tech lead|full[- ]?stack",
+    re.I,
+)
+_NON_TECH_TITLE = re.compile(
+    r"\bsales\b|account (?:manager|director|executive)|collection|marketing|procurement|"
+    r"recruit|talent acquisition|\bhr\b|legal|counsel|finance|accountant|audit|underwrit",
+    re.I,
+)
+
+
+def is_tech_title(title: str) -> bool:
+    return bool(_TECH_TITLE.search(title)) and not _NON_TECH_TITLE.search(title)
+
+
 def live_job_id(provider_job_id: str) -> str:
     return LIVE_PREFIX + hashlib.sha256(provider_job_id.encode()).hexdigest()[:20]
 
@@ -76,18 +99,14 @@ def family_from_skills(
 def infer_seniority(title: str, requirements: JDRequirements) -> Seniority:
     if _SENIOR_TITLE.search(title):
         return Seniority.SENIOR
+    if level := _LEVEL_TITLE.search(title):
+        return _LEVELS[level.group(1).casefold()]
     if _JUNIOR_TITLE.search(title):
         return Seniority.JUNIOR
     years = requirements.min_years_experience
     if years is None or years < 2:
         return Seniority.JUNIOR
     return Seniority.MID if years < 5 else Seniority.SENIOR
-
-
-def _work_mode(raw: dict[str, Any], text: str) -> WorkMode:
-    if raw.get("job_is_remote"):
-        return WorkMode.REMOTE
-    return WorkMode.HYBRID if re.search(r"\bhybrid\b", text, re.I) else WorkMode.ONSITE
 
 
 def _location(raw: dict[str, Any]) -> str:
@@ -117,29 +136,42 @@ def _highlights(raw: dict[str, Any], key: str) -> list[str]:
     return [str(item).strip() for item in values or [] if str(item).strip()][:15]
 
 
-def normalize_posting(
-    raw: dict[str, Any],
-    taxonomy: Taxonomy,
+def build_job(
     *,
+    job_id: str,
+    title: str,
+    company: str,
+    description: str,
+    taxonomy: Taxonomy,
+    location: str = "Not specified",
+    url: str | None = None,
+    apply_url: str | None = None,
+    source: JobSource = "live",
+    remote: bool = False,
+    publisher: str | None = None,
+    posted_at: datetime | None = None,
+    qualifications: list[str] | None = None,
+    responsibilities: list[str] | None = None,
     family_hint: RoleFamily | None = None,
     seniority_hint: Seniority | None = None,
     family_profiles: dict[RoleFamily, set[str]] | None = None,
+    min_chars: int = MIN_DESCRIPTION_CHARS,
 ) -> JobDescription | None:
-    """One provider result → JobDescription, or None when it is unusable for scoring.
+    """Raw posting text → JobDescription, or None when it is unusable for scoring.
 
-    Unusable means: no ID, title, or link; a description too short to analyze; or no
-    taxonomy skills found (scores would be meaningless).
+    Shared by every source (job-search API, company career pages, uploaded JDs) so
+    skills always come from the same taxonomy extraction. Unusable means: no title, a
+    description too short to analyze, or no taxonomy skills (scores would be
+    meaningless).
     """
 
-    provider_id = raw.get("job_id")
-    title = str(raw.get("job_title") or "").strip()
-    link = raw.get("job_apply_link") or raw.get("job_google_link")
-    description = html_to_text(str(raw.get("job_description") or ""))[:MAX_DESCRIPTION_CHARS]
-    if not provider_id or not title or not link or len(description) < MIN_DESCRIPTION_CHARS:
+    title = title.strip()
+    description = html_to_text(description)[:MAX_DESCRIPTION_CHARS]
+    if not title or len(description) < min_chars:
         return None
 
-    qualifications = _highlights(raw, "Qualifications")
-    responsibilities = _highlights(raw, "Responsibilities")
+    qualifications = qualifications or []
+    responsibilities = responsibilities or []
     # Sentence-level blocks: provider descriptions are often one long paragraph, and a
     # single "is a plus" would otherwise mark every skill in it as preferred.
     sentences = [part.strip() for part in _SENTENCE_SPLIT.split(description) if part.strip()]
@@ -161,32 +193,77 @@ def normalize_posting(
     if family is None:
         return None
     seniority = infer_seniority(title, requirements)
-    titled = _SENIOR_TITLE.search(title) or _JUNIOR_TITLE.search(title)
+    titled = (
+        _SENIOR_TITLE.search(title) or _LEVEL_TITLE.search(title) or _JUNIOR_TITLE.search(title)
+    )
     if seniority_hint is not None and not titled:
         seniority = seniority_hint
 
+    if remote:
+        work_mode = WorkMode.REMOTE
+    elif re.search(r"\bhybrid\b", description, re.I):
+        work_mode = WorkMode.HYBRID
+    elif re.search(r"\bremote\b", location, re.I):
+        work_mode = WorkMode.REMOTE
+    else:
+        work_mode = WorkMode.ONSITE
+
     try:
         return JobDescription(
-            id=live_job_id(str(provider_id)),
-            source_url=HttpUrl(str(link)),
+            id=job_id,
+            source_url=HttpUrl(url) if url else None,
             source_title=title,
-            company=str(raw.get("employer_name") or "Unknown company"),
+            company=company.strip() or "Unknown company",
             role=title,
             role_family=family,
             seniority=seniority,
-            location=_location(raw),
-            work_mode=_work_mode(raw, description),
+            location=location.strip() or "Not specified",
+            work_mode=work_mode,
             collected_at=date.today(),
             corpus_version="0.0.0",
             raw_text=description,
             requirements=requirements,
-            source="live",
-            apply_url=str(raw.get("job_apply_link") or link),
-            publisher=raw.get("job_publisher"),
-            posted_at=_posted_at(raw),
+            source=source,
+            apply_url=apply_url or url,
+            publisher=publisher,
+            posted_at=posted_at,
         )
     except ValidationError:
         return None
+
+
+def normalize_posting(
+    raw: dict[str, Any],
+    taxonomy: Taxonomy,
+    *,
+    family_hint: RoleFamily | None = None,
+    seniority_hint: Seniority | None = None,
+    family_profiles: dict[RoleFamily, set[str]] | None = None,
+) -> JobDescription | None:
+    """One JSearch result → JobDescription (see ``build_job``)."""
+
+    provider_id = raw.get("job_id")
+    link = raw.get("job_apply_link") or raw.get("job_google_link")
+    if not provider_id or not link:
+        return None
+    return build_job(
+        job_id=live_job_id(str(provider_id)),
+        title=str(raw.get("job_title") or ""),
+        company=str(raw.get("employer_name") or ""),
+        description=str(raw.get("job_description") or ""),
+        taxonomy=taxonomy,
+        location=_location(raw),
+        url=str(link),
+        apply_url=str(raw.get("job_apply_link") or link),
+        remote=bool(raw.get("job_is_remote")),
+        publisher=raw.get("job_publisher"),
+        posted_at=_posted_at(raw),
+        qualifications=_highlights(raw, "Qualifications"),
+        responsibilities=_highlights(raw, "Responsibilities"),
+        family_hint=family_hint,
+        seniority_hint=seniority_hint,
+        family_profiles=family_profiles,
+    )
 
 
 def extract_results(payload: Any) -> list[dict[str, Any]]:

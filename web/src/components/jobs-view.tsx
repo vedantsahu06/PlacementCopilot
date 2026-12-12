@@ -149,9 +149,17 @@ export function JobsView({
                 {result.source === "live" ? "Live postings" : "Saved snapshot"}
               </Badge>
               {result.cached ? <Badge variant="outline">cached</Badge> : null}
+              {result.sources?.company_pages ? (
+                <Badge variant="outline">{result.sources.company_pages} from company career pages</Badge>
+              ) : null}
               <span>{result.jobs.length} results</span>
               {result.skipped ? <span>· {result.skipped} unusable postings skipped</span> : null}
             </div>
+            {result.note ? (
+              <div className="rounded-lg border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2 text-xs text-amber-200">
+                {result.note}
+              </div>
+            ) : null}
             {result.fallback_reason ? (
               <div className="rounded-lg border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2 text-xs text-amber-200">
                 {result.fallback_reason}
@@ -172,7 +180,14 @@ export function JobsView({
                     : "border-white/[0.07] bg-card/50 hover:border-white/15",
                 )}
               >
-                <p className="text-sm font-semibold">{job.role}</p>
+                <p className="text-sm font-semibold">
+                  {job.role}
+                  {job.source === "company" ? (
+                    <Badge variant="success" className="ml-2 align-middle">
+                      Official career page
+                    </Badge>
+                  ) : null}
+                </p>
                 <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400">
                   <span className="inline-flex items-center gap-1">
                     <Building2 className="size-3" />
@@ -218,9 +233,9 @@ export function JobsView({
   );
 }
 
-function FitReport({ report }: { report: JobFitReport }) {
+export function FitReport({ report }: { report: JobFitReport }) {
   const { job, ats, match, review } = report;
-  const applyUrl = job.apply_url || job.source_url;
+  const applyUrl = job.apply_url || job.source_url || undefined;
   return (
     <div className="space-y-4">
       <Card className="border-white/[0.07] bg-card/60 p-5">
@@ -231,14 +246,16 @@ function FitReport({ report }: { report: JobFitReport }) {
               {job.company} · {job.location}
             </p>
           </div>
-          <a
-            href={applyUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 text-xs text-emerald-300 hover:underline"
-          >
-            View / apply <ArrowUpRight className="size-3" />
-          </a>
+          {applyUrl ? (
+            <a
+              href={applyUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-xs text-emerald-300 hover:underline"
+            >
+              View / apply <ArrowUpRight className="size-3" />
+            </a>
+          ) : null}
         </div>
         <div className="mt-6 flex flex-wrap justify-around gap-6">
           <ScoreRing score={ats.total_score} label="ATS score" size={128} />
@@ -253,6 +270,8 @@ function FitReport({ report }: { report: JobFitReport }) {
           <SkillList title="Missing required" ids={match.missing_required_skills} tone="missing" />
         </div>
       </Card>
+
+      <CompanyPanel report={report} />
 
       <Card className="border-white/[0.07] bg-card/60 p-5">
         <p className="flex items-center gap-2 text-sm font-semibold">
@@ -325,6 +344,90 @@ function FitReport({ report }: { report: JobFitReport }) {
         )}
       </Card>
     </div>
+  );
+}
+
+function CompanyPanel({ report }: { report: JobFitReport }) {
+  const profile = report.company;
+  if (!profile) {
+    return report.company_unavailable_reason ? (
+      <Card className="border-white/[0.07] bg-card/60 p-5 text-xs text-zinc-500">
+        <p className="mb-1 flex items-center gap-2 text-sm font-semibold text-zinc-200">
+          <Building2 className="size-4 text-zinc-400" /> {report.job.company}
+        </p>
+        {report.company_unavailable_reason}
+      </Card>
+    ) : null;
+  }
+  const lacking = profile.skills.filter((s) => !s.you_have);
+  return (
+    <Card className="border-white/[0.07] bg-card/60 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <p className="flex items-center gap-2 text-sm font-semibold">
+          <Building2 className="size-4 text-emerald-300" /> What {profile.company} asks for across its roles
+        </p>
+        {profile.board_url ? (
+          <a
+            href={profile.board_url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-xs text-emerald-300 hover:underline"
+          >
+            Career page <ArrowUpRight className="size-3" />
+          </a>
+        ) : null}
+      </div>
+      <p className="mt-1 text-xs text-zinc-500">
+        From {profile.analyzed_roles} other open {report.job.role_family.replace("_", " ")} role
+        {profile.analyzed_roles === 1 ? "" : "s"}
+        {profile.source === "career_page" ? " on its official career page" : " found on job boards"} (
+        {profile.open_roles} openings in total). Skills that recur across roles matter beyond this one
+        posting.
+      </p>
+      <ul className="mt-4 space-y-2">
+        {profile.skills.map((skill) => (
+          <li key={skill.skill_id} className="flex items-center gap-3 text-xs">
+            <span className={cn("w-36 shrink-0", skill.you_have ? "text-zinc-300" : "text-rose-200")}>
+              {skill.name}
+            </span>
+            <div className="h-1.5 flex-1 rounded-full bg-white/[0.06]">
+              <div
+                className={cn("h-1.5 rounded-full", skill.you_have ? "bg-emerald-400" : "bg-rose-400")}
+                style={{ width: `${Math.round(skill.share * 100)}%` }}
+              />
+            </div>
+            <span className="w-24 shrink-0 text-right text-zinc-500">
+              {Math.round(skill.share * 100)}% · {skill.you_have ? "on resume" : "missing"}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {lacking.length ? (
+        <p className="mt-4 text-xs text-zinc-400">
+          Focus first on {lacking.slice(0, 3).map((s) => s.name).join(", ")}: {profile.company} keeps asking
+          for {lacking.length === 1 ? "it" : "them"}, and your resume doesn't show {lacking.length === 1 ? "it" : "them"}.
+        </p>
+      ) : null}
+      {profile.similar_roles.length ? (
+        <div className="mt-4">
+          <p className="mb-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-zinc-500">Other roles analyzed</p>
+          <ul className="space-y-1 text-xs">
+            {profile.similar_roles.map((role) => (
+              <li key={`${role.title}-${role.location}`} className="text-zinc-400">
+                {role.url ? (
+                  <a href={role.url} target="_blank" rel="noreferrer" className="hover:text-emerald-300">
+                    {role.title}
+                  </a>
+                ) : (
+                  role.title
+                )}{" "}
+                <span className="text-zinc-600">· {role.location}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </Card>
   );
 }
 

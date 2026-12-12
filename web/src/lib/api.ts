@@ -197,12 +197,12 @@ export interface JobSummary {
   seniority: Seniority;
   location: string;
   work_mode: WorkMode;
-  source_url: string;
+  source_url: string | null;
   required_skills: string[];
   preferred_skills: string[];
   min_years_experience: number | null;
   education_level: string | null;
-  source?: "corpus" | "live";
+  source?: "corpus" | "live" | "company" | "uploaded";
   apply_url?: string | null;
   publisher?: string | null;
   posted_at?: string | null;
@@ -430,6 +430,8 @@ export interface JobSearchResult {
   cached: boolean;
   fallback_reason: string | null;
   skipped: number;
+  sources?: Record<string, number>;
+  note?: string | null;
 }
 
 export interface JobFitReview {
@@ -453,6 +455,8 @@ export interface JobFitReport {
   match: MatchReport;
   review: JobFitReview | null;
   review_unavailable_reason: string | null;
+  company?: CompanyProfile | null;
+  company_unavailable_reason?: string | null;
   generated_at: string;
 }
 
@@ -725,4 +729,40 @@ export async function runCareerAgents(
       newline = buffer.indexOf("\n");
     }
   }
+}
+
+// --- uploaded job descriptions ------------------------------------------------------
+
+export interface CompanyProfile {
+  company: string;
+  source: "career_page" | "job_search";
+  board_url: string | null;
+  open_roles: number;
+  analyzed_roles: number;
+  skills: { skill_id: string; name: string; share: number; you_have: boolean }[];
+  similar_roles: { title: string; location: string; url: string | null }[];
+}
+
+export interface UploadedJD {
+  jd_id: string;
+  job: JobSummary;
+  read_as: "text" | "pdf" | "docx" | "image";
+  characters: number;
+  warnings: string[];
+}
+
+export function uploadJd(input: {
+  file?: File | null;
+  text?: string;
+  title?: string;
+  company?: string;
+  location?: string;
+}) {
+  const form = new FormData();
+  if (input.file) form.append("file", input.file);
+  for (const key of ["text", "title", "company", "location"] as const) {
+    const value = input[key]?.trim();
+    if (value) form.append(key, value);
+  }
+  return request<UploadedJD>("/api/jobs/upload", { method: "POST", body: form });
 }

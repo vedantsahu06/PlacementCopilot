@@ -26,6 +26,7 @@ COPY scripts ./scripts
 # The skill taxonomy and JD corpus are read at runtime.
 COPY data/taxonomy ./data/taxonomy
 COPY data/jds ./data/jds
+COPY data/companies ./data/companies
 RUN uv sync --frozen --no-dev
 
 COPY --from=web /app/web/dist ./web/dist

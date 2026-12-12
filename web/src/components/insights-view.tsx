@@ -389,7 +389,7 @@ export function InsightsView({
                 </div>
                 <div className="mt-auto flex items-center justify-between gap-3 pt-4">
                   <a
-                    href={job.source_url}
+                    href={job.source_url ?? undefined}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-1 text-[10px] text-zinc-600 transition-colors hover:text-zinc-300"

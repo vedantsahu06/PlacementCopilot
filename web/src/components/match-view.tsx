@@ -220,7 +220,7 @@ export function MatchView({
               </div>
             </div>
             <a
-              href={selectedJob.source_url}
+              href={selectedJob.source_url ?? undefined}
               target="_blank"
               rel="noreferrer"
               className="text-[10px] text-zinc-600 transition-colors hover:text-emerald-300"

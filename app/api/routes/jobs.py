@@ -2,12 +2,19 @@
 
 from typing import Annotated, cast
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 
 from app.api.deps import get_owner_id, get_workspace_store
 from app.intelligence.generation.llm import StructuredLLM
+from app.intelligence.jd.upload import MAX_JD_BYTES
 from app.schemas.api import JobSummary
-from app.schemas.jobs import JobFitReport, JobFitRequest, JobSearchRequest, JobSearchResult
+from app.schemas.jobs import (
+    JobFitReport,
+    JobFitRequest,
+    JobSearchRequest,
+    JobSearchResult,
+    UploadedJD,
+)
 from app.services import career, catalog, workspace
 from app.services.storage import WorkspaceStore
 
@@ -41,6 +48,30 @@ async def job_fit(
         jd_id=payload.jd_id,
         include_review=payload.include_review,
     )
+
+
+@router.post("/upload", response_model=UploadedJD)
+async def upload_jd(
+    store: Store,
+    owner: Owner,
+    llm: Annotated[StructuredLLM | None, Depends(optional_llm)],
+    file: Annotated[UploadFile | None, File()] = None,
+    text: Annotated[str | None, Form(max_length=40_000)] = None,
+    title: Annotated[str | None, Form(max_length=120)] = None,
+    company: Annotated[str | None, Form(max_length=120)] = None,
+    location: Annotated[str | None, Form(max_length=80)] = None,
+) -> UploadedJD:
+    """A job description as a file (PDF, DOCX, PNG, JPG, WEBP, TXT) or pasted text.
+
+    It is stored for this user only; pass the returned ``jd_id`` to ``/jobs/fit``.
+    """
+
+    content = await file.read(MAX_JD_BYTES + 1) if file is not None else None
+    return await career.upload_jd(
+        store, llm, owner_id=owner,
+        filename=file.filename if file is not None else None,
+        content=content, text=text, title=title, company=company, location=location,
+    )  # fmt: skip
 
 
 @router.get("/fit/{fit_id}", response_model=JobFitReport)

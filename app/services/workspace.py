@@ -139,7 +139,7 @@ async def select_ats_targets(
 ) -> Sequence[JobDescription]:
     if jd_id is not None:
         job = await get_job_or_404(jd_id)
-        if job.source == "live":
+        if job.source != "corpus":
             # Live postings carry an inferred family; the posting itself is the target.
             return [job]
         if job.role_family != role_family:
@@ -169,10 +169,16 @@ async def run_ats(
     *,
     seniority: Seniority | None = None,
     jd_id: str | None = None,
+    job: JobDescription | None = None,
 ) -> ATSReport:
+    """``job`` scores one posting already loaded by the caller (e.g. an uploaded JD)."""
+
     bundle = await get_resume_bundle(store, resume_id)
-    targets = await select_ats_targets(role_family, seniority=seniority, jd_id=jd_id)
-    if len(targets) == 1 and targets[0].source == "live":
+    targets = (
+        [job] if job is not None
+        else await select_ats_targets(role_family, seniority=seniority, jd_id=jd_id)
+    )  # fmt: skip
+    if len(targets) == 1 and targets[0].source != "corpus":
         role_family = targets[0].role_family
     report = score_ats(
         bundle.parse,
@@ -183,9 +189,11 @@ async def run_ats(
     return await store.save_ats(report)
 
 
-async def run_match(store: WorkspaceStore, resume_id: str, jd_id: str) -> MatchReport:
+async def run_match(
+    store: WorkspaceStore, resume_id: str, jd_id: str, job: JobDescription | None = None
+) -> MatchReport:
     bundle = await get_resume_bundle(store, resume_id)
-    job = await get_job_or_404(jd_id)
+    job = job or await get_job_or_404(jd_id)
     report = score_match(bundle.parse, job, resume_id=resume_id)
     return await store.save_match(report)
 

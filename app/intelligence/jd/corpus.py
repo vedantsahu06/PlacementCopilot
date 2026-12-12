@@ -112,9 +112,11 @@ def validate_corpus(
                 f"{entry.id}: excerpt must be 40-{MAX_EXCERPT_CHARS} characters, "
                 f"found {len(entry.raw_text)}"
             )
-        if entry.source_url.scheme != "https":
+        if entry.source_url is None:
+            issues.append(f"{entry.id}: curated entries need a source_url")
+        elif entry.source_url.scheme != "https":
             issues.append(f"{entry.id}: source_url must use https")
-        if entry.source_url.host in PLACEHOLDER_HOSTS:
+        elif entry.source_url.host in PLACEHOLDER_HOSTS:
             issues.append(f"{entry.id}: source_url uses a placeholder host")
 
         required = set(entry.requirements.required_skills)

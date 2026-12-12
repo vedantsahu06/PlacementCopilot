@@ -229,7 +229,7 @@ async def search_jobs(
                 "work_mode": job.work_mode.value,
                 "seniority": job.seniority.value,
                 "required_skills": job.required_skills[:10],
-                "apply_url": job.apply_url or str(job.source_url),
+                "apply_url": job.apply_url or (str(job.source_url) if job.source_url else None),
             }
             for job in result.jobs
         ],

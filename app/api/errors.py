@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 
 from app.graph.runtime import AgentRuntimeError
 from app.intelligence.jd.corpus import CorpusValidationError
+from app.intelligence.jd.upload import JDUploadError
 from app.intelligence.resume.validation import ResumeValidationError
 from app.observability import request_id_var
 from app.services.resume_corrections import ResumeCorrectionError
@@ -25,6 +26,11 @@ def register_error_handlers(application: FastAPI) -> None:
             status_code=422,
             content={"detail": exc.message, "code": exc.code.value},
         )
+
+    @application.exception_handler(JDUploadError)
+    async def jd_upload_error(_: Request, exc: JDUploadError) -> JSONResponse:
+        status = 413 if exc.code == "FILE_TOO_LARGE" else 422
+        return JSONResponse(status_code=status, content={"detail": exc.message, "code": exc.code})
 
     @application.exception_handler(ResumeCorrectionError)
     async def resume_correction_error(_: Request, exc: ResumeCorrectionError) -> JSONResponse:

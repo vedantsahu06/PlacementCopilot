@@ -30,7 +30,11 @@ from app.intelligence.generation.resume_review import (
     rewrite_bullets,
 )
 from app.intelligence.generation.roadmap import RoadmapError, generate_roadmap
+from app.intelligence.jd import upload as jd_upload
+from app.intelligence.jd.company_boards import normalize_company_name
+from app.intelligence.jd.live import build_job
 from app.intelligence.scoring.skill_gap import SkillGapError, compute_skill_gap
+from app.intelligence.taxonomy import load_taxonomy
 from app.schemas.api import ResumeBundle, ResumeCorrections
 from app.schemas.career import (
     AnswerEvaluation,
@@ -44,11 +48,18 @@ from app.schemas.career import (
 )
 from app.schemas.common import RoleFamily, Seniority
 from app.schemas.jd import JobDescription
-from app.schemas.jobs import JobFitReport, JobSearchRequest, JobSearchResult
+from app.schemas.jobs import (
+    CompanyProfile,
+    JobFitReport,
+    JobSearchRequest,
+    JobSearchResult,
+    UploadedJD,
+)
 from app.schemas.retrieval import JDQuery, RetrievalResult
 from app.schemas.skill_gap import SkillGapReport
 from app.services import catalog, workspace
-from app.services.live_jobs import get_live_jobs
+from app.services.company_boards import BoardFetchError, company_profile
+from app.services.live_jobs import family_profiles, get_live_jobs
 from app.services.retrieval import get_jd_retriever
 from app.services.storage import WorkspaceStore
 from app.services.workspace import WorkspaceError
@@ -196,9 +207,16 @@ async def job_fit(
     """
 
     bundle = await resume_for_owner(store, resume_id, owner_id)
-    job = await workspace.get_job_or_404(jd_id)
-    ats = await workspace.run_ats(store, resume_id, job.role_family, jd_id=jd_id)
-    match = await workspace.run_match(store, resume_id, jd_id)
+    job = await job_for_owner(store, jd_id, owner_id)
+    ats = await workspace.run_ats(store, resume_id, job.role_family, job=job)
+    match = await workspace.run_match(store, resume_id, jd_id, job=job)
+    company, company_reason = await company_context(
+        job,
+        {mention.skill_id for mention in bundle.parse.skills},
+        # Spend job-search quota on a company lookup only when the user asked for this
+        # specific posting (an upload), not for every fit in a batch.
+        allow_search=job.source == "uploaded",
+    )
 
     review = None
     reason = None
@@ -209,8 +227,9 @@ async def job_fit(
     else:
         try:
             review = await review_job_fit(
-                llm, resume_text=bundle.resume.text, job=job, ats=ats, match=match
-            )
+                llm, resume_text=bundle.resume.text, job=job, ats=ats, match=match,
+                company=company,
+            )  # fmt: skip
         except GenerationError as exc:
             reason = str(_llm_error(exc))
             logger.warning("job_fit.review_failed error=%s", type(exc).__name__)
@@ -223,12 +242,162 @@ async def job_fit(
         match=match,
         review=review,
         review_unavailable_reason=reason,
+        company=company,
+        company_unavailable_reason=company_reason,
     )
     await _save(
         store, ArtifactKind.JOB_FIT, report.fit_id or "", report,
         owner_id=owner_id, resume_id=resume_id,
     )  # fmt: skip
     return report
+
+
+# --- uploaded JDs and company context ------------------------------------------------
+
+
+async def job_for_owner(store: WorkspaceStore, jd_id: str, owner_id: str | None) -> JobDescription:
+    """Any posting the user may score: shared ones, or a JD *they* uploaded."""
+
+    if jd_id.startswith(f"{ID_PREFIX[ArtifactKind.UPLOADED_JD]}_"):
+        try:
+            payload = await _load(store, ArtifactKind.UPLOADED_JD, jd_id, owner_id)
+        except ArtifactNotFoundError as exc:
+            raise workspace.JobNotFoundError("Job description not found.") from exc
+        return JobDescription.model_validate(payload)
+    return await workspace.get_job_or_404(jd_id)
+
+
+async def upload_jd(
+    store: WorkspaceStore,
+    llm: StructuredLLM | None,
+    *,
+    owner_id: str | None,
+    filename: str | None = None,
+    content: bytes | None = None,
+    text: str | None = None,
+    title: str | None = None,
+    company: str | None = None,
+    location: str | None = None,
+) -> UploadedJD:
+    """Read a JD (text, PDF, DOCX or image), extract its requirements, store it."""
+
+    warnings: list[str] = []
+    fields: dict[str, str] = {}
+    if content:
+        kind, mime = jd_upload.sniff(filename or "", content)
+        if kind is jd_upload.JDInputKind.IMAGE:
+            if llm is None or not hasattr(llm, "generate_from_image"):
+                raise LLMUnavailableError(
+                    "Reading text from images needs Gemini (GEMINI_API_KEY). "
+                    "Paste the text or upload a PDF/DOCX instead."
+                )
+            try:
+                transcription = await llm.generate_from_image(
+                    jd_upload.JDTranscription,
+                    jd_upload.TRANSCRIBE_SYSTEM,
+                    "Transcribe this job posting.",
+                    jd_upload.image_data_url(content, mime),
+                )
+            except GenerationError as exc:
+                raise _llm_error(exc) from exc
+            if not transcription.is_job_posting:
+                raise CareerInputError("That image does not look like a job posting.")
+            raw = transcription.text
+            fields = {
+                key: value
+                for key, value in (
+                    ("title", transcription.title),
+                    ("company", transcription.company),
+                    ("location", transcription.location),
+                )
+                if value.strip()
+            }
+            warnings.append("Text was read from the image by AI; check that it looks right.")
+        else:
+            raw = jd_upload.document_text(kind, filename or "", content)
+        read_as = kind.value
+    elif text and text.strip():
+        raw, read_as = text, "text"
+    else:
+        raise CareerInputError("Upload a file or paste the job description text.")
+
+    cleaned = jd_upload.clean_text(raw)
+    guessed = {**jd_upload.guess_fields(cleaned), **fields}
+    final_title = (title or "").strip() or guessed.get("title") or "Uploaded job description"
+    final_company = (company or "").strip() or guessed.get("company") or "Unknown company"
+    if final_company == "Unknown company":
+        warnings.append("Add the company name to compare against the company's other roles.")
+    jd_id = new_id(ArtifactKind.UPLOADED_JD)
+    job = build_job(
+        job_id=jd_id,
+        title=final_title,
+        company=final_company,
+        description=cleaned,
+        taxonomy=load_taxonomy(),
+        location=(location or "").strip() or guessed.get("location") or "Not specified",
+        source="uploaded",
+        family_profiles=family_profiles(),
+        min_chars=jd_upload.MIN_JD_CHARS,
+    )
+    if job is None:
+        raise CareerInputError(
+            "No recognisable skills or role were found in that job description, so it "
+            "cannot be scored. Check that the full posting was included."
+        )
+    await store.put_artifact(
+        ArtifactKind.UPLOADED_JD, jd_id, job.model_dump(mode="json"),
+        owner_id=owner_id, resume_id=None,
+    )  # fmt: skip
+    return UploadedJD(
+        jd_id=jd_id,
+        job=catalog.job_summary(job),
+        read_as=read_as,  # type: ignore[arg-type]
+        characters=len(cleaned),
+        warnings=warnings,
+    )
+
+
+async def company_context(
+    job: JobDescription, resume_skills: set[str], *, allow_search: bool
+) -> tuple[CompanyProfile | None, str | None]:
+    """What the company asks for across its other open roles, or why we can't say."""
+
+    if job.source == "corpus" or job.company == "Unknown company":
+        return None, None
+    service = get_live_jobs()
+    field = job.role_family.value.replace("_", " ")
+    boards = service.boards
+    listed = boards.find(job.company) if boards else None
+    if boards is not None and listed is not None:
+        try:
+            profile = await boards.profile(
+                listed, job.role_family, resume_skills, exclude_id=job.id, exclude_title=job.role
+            )
+        except BoardFetchError:
+            return None, f"{listed.name}'s career page could not be reached right now."
+        if profile.analyzed_roles == 0:
+            return None, (
+                f"{listed.name} lists {profile.open_roles} openings on its career page, but "
+                f"none in {field} right now, so there is no company-wide pattern to compare."
+            )
+        return profile, None
+    if allow_search and service.client is not None:
+        result = await service.search(JobSearchRequest(text=f"{job.company} {field}", limit=10))
+        wanted = normalize_company_name(job.company)
+        others = [
+            full
+            for summary in result.jobs
+            if result.source == "live"
+            and summary.id != job.id
+            and normalize_company_name(summary.company) == wanted
+            and (full := await service.get(summary.id)) is not None
+        ]
+        if others:
+            return company_profile(
+                job.company, "job_search", others, resume_skills, open_roles=len(others)
+            ), None
+        return None, f"No other open {job.company} roles were found on job boards."
+    return None, f"{job.company}'s career page is not in our company list yet."
 
 
 async def get_job_fit(store: WorkspaceStore, fit_id: str, owner_id: str | None) -> JobFitReport:

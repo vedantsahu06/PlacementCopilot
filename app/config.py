@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     # live: use JSearch when a key is set. snapshot: never call it (tests, offline demos).
     job_search_mode: Literal["live", "snapshot"] = "live"
     jsearch_api_key: str | None = None
+    # Official career pages (Greenhouse, Lever, Ashby) from data/companies/boards.json.
+    company_boards_enabled: bool = True
+    company_board_cache_hours: int = Field(default=6, ge=1, le=72)
     jsearch_base_url: str = "https://jsearch.p.rapidapi.com"
     jsearch_search_path: str = "/search-v2"
     jsearch_country: str = "in"
@@ -112,6 +115,10 @@ class Settings(BaseSettings):
     @property
     def has_chroma(self) -> bool:
         return self.chroma_mode == "local" or self.has_chroma_cloud
+
+    @property
+    def has_company_boards(self) -> bool:
+        return self.job_search_mode == "live" and self.company_boards_enabled
 
     @property
     def has_live_jobs(self) -> bool:

@@ -237,7 +237,14 @@ def build_graph(
         except Exception as exc:
             return failed("search", "job_market_agent", exc)
         found = len(result.jobs)
-        result = result.model_copy(update={"jobs": within_reach(result.jobs, profile.seniority)})
+        kept = within_reach(result.jobs, profile.seniority)
+        # Recount per source after filtering so the UI badge matches the list shown.
+        counts = Counter(
+            "company_pages" if job.source == "company" else "job_boards"
+            for job in kept
+            if job.source in ("company", "live")
+        )
+        result = result.model_copy(update={"jobs": kept, "sources": dict(counts)})
         above = found - len(result.jobs)
         aside = f" Set aside {above} above your level." if above else ""
         if result.source == "live":

@@ -7,6 +7,8 @@ from pydantic import Field, HttpUrl, model_validator
 
 from app.schemas.common import NonEmptyStr, RoleFamily, SchemaModel, Seniority, WorkMode
 
+JobSource = Literal["corpus", "live", "company", "uploaded"]
+
 
 class JDRequirements(SchemaModel):
     required_skills: list[str] = Field(default_factory=list)
@@ -21,7 +23,8 @@ class JobDescription(SchemaModel):
     """One market-corpus or user-submitted posting."""
 
     id: NonEmptyStr
-    source_url: HttpUrl
+    # None only for a posting the user uploaded or pasted (no public URL to point at).
+    source_url: HttpUrl | None = None
     source_title: str | None = None
     company: NonEmptyStr
     role: NonEmptyStr
@@ -36,8 +39,10 @@ class JobDescription(SchemaModel):
     notes: str | None = None
     verified: bool = False
     # "corpus": the curated snapshot shipped with the app. "live": fetched from a job
-    # search API at runtime; role family and seniority are inferred, not curated.
-    source: Literal["corpus", "live"] = "corpus"
+    # search API at runtime. "company": a company's official career page (Greenhouse,
+    # Lever, Ashby). "uploaded": a JD the user uploaded or pasted. For all but "corpus"
+    # role family and seniority are inferred, not curated.
+    source: JobSource = "corpus"
     apply_url: str | None = None
     publisher: str | None = None
     posted_at: datetime | None = None

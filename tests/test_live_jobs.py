@@ -183,7 +183,7 @@ async def test_without_a_key_search_uses_the_snapshot() -> None:
 
 
 async def test_ats_match_and_skill_gap_run_against_live_postings() -> None:
-    svc = service(FakeJSearch([posting(str(i)) for i in range(4)]))
+    svc = service(FakeJSearch([posting(str(i), employer_name=f"Example {i}") for i in range(4)]))
     store, bundle = await stored_resume()
     resume_id = bundle.resume.resume_id
     found = await svc.search(JobSearchRequest(text="backend engineer"))

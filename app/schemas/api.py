@@ -1,11 +1,11 @@
 """API-facing request and response contracts for the Phase 1E workspace."""
 
 from datetime import UTC, datetime
-from typing import Literal
 
 from pydantic import Field, HttpUrl, field_validator
 
 from app.schemas.common import FileType, NonEmptyStr, RoleFamily, SchemaModel, Seniority, WorkMode
+from app.schemas.jd import JobSource
 from app.schemas.resume import (
     CertificationEntry,
     ContactInfo,
@@ -85,12 +85,12 @@ class JobSummary(SchemaModel):
     seniority: Seniority
     location: NonEmptyStr
     work_mode: WorkMode
-    source_url: HttpUrl
+    source_url: HttpUrl | None = None
     required_skills: list[str] = Field(default_factory=list)
     preferred_skills: list[str] = Field(default_factory=list)
     min_years_experience: float | None = Field(default=None, ge=0)
     education_level: str | None = None
-    source: Literal["corpus", "live"] = "corpus"
+    source: JobSource = "corpus"
     apply_url: str | None = None
     publisher: str | None = None
     posted_at: datetime | None = None

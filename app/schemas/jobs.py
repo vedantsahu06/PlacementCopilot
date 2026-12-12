@@ -32,6 +32,10 @@ class JobSearchResult(SchemaModel):
     # agents can say that the postings come from the saved snapshot.
     fallback_reason: str | None = None
     skipped: int = Field(default=0, ge=0, description="Postings dropped as unusable")
+    # Postings per source, e.g. {"job_boards": 6, "company_pages": 3}.
+    sources: dict[str, int] = Field(default_factory=dict)
+    # A partial failure worth showing (one source down while another worked).
+    note: str | None = None
 
 
 class SemanticMatch(SchemaModel):
@@ -56,6 +60,31 @@ class JobFitReviewDraft(SchemaModel):
     keywords_to_add_if_true: list[str] = Field(default_factory=list, max_length=12)
 
 
+class CompanySkill(SchemaModel):
+    skill_id: NonEmptyStr
+    name: NonEmptyStr
+    share: float = Field(ge=0.0, le=1.0, description="Share of analyzed roles asking for it")
+    you_have: bool
+
+
+class CompanyRole(SchemaModel):
+    title: NonEmptyStr
+    location: str = ""
+    url: str | None = None
+
+
+class CompanyProfile(SchemaModel):
+    """What a company asks for across its other open roles (computed, no LLM)."""
+
+    company: NonEmptyStr
+    source: Literal["career_page", "job_search"]
+    board_url: str | None = None
+    open_roles: int = Field(ge=0, description="Openings found for the company")
+    analyzed_roles: int = Field(ge=0, description="Roles in the same field used for skills")
+    skills: list[CompanySkill] = Field(default_factory=list)
+    similar_roles: list[CompanyRole] = Field(default_factory=list)
+
+
 class JobFitReview(JobFitReviewDraft):
     dropped_items: int = Field(default=0, ge=0, description="LLM claims that failed checks")
 
@@ -70,7 +99,19 @@ class JobFitReport(SchemaModel):
     match: MatchReport
     review: JobFitReview | None = None
     review_unavailable_reason: str | None = None
+    company: CompanyProfile | None = None
+    company_unavailable_reason: str | None = None
     generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class UploadedJD(SchemaModel):
+    """A job description the user uploaded, ready for ``/jobs/fit``."""
+
+    jd_id: NonEmptyStr
+    job: JobSummary
+    read_as: Literal["text", "pdf", "docx", "image"]
+    characters: int = Field(ge=0)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class JobFitRequest(SchemaModel):

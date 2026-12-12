@@ -11,10 +11,12 @@ seniority) → stored for later scoring by ID → returned as ``JobSummary``.
 * The API key is sent only as a header and never logged.
 """
 
+import asyncio
 import hashlib
 import json
 import logging
 import math
+import re
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
@@ -25,6 +27,7 @@ from pymongo import ASCENDING
 
 from app.config import Settings, get_settings
 from app.db.mongo import get_db
+from app.intelligence.jd.company_boards import normalize_company_name
 from app.intelligence.jd.live import (
     LIVE_PREFIX,
     extract_results,
@@ -37,6 +40,7 @@ from app.schemas.jd import JobDescription
 from app.schemas.jobs import JobSearchRequest, JobSearchResult
 from app.schemas.retrieval import JDQuery
 from app.services import catalog
+from app.services.company_boards import CompanyBoards
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +104,34 @@ class JSearchClient:
         except ValueError as exc:
             raise JobSearchError("the job search API returned invalid JSON") from exc
         return extract_results(payload)
+
+
+def dedupe_key(job: JobDescription) -> str:
+    """Same opening seen through two sources: company + title + city."""
+
+    city = job.location.split(",")[0]
+    return "|".join(
+        re.sub(r"[^a-z0-9]+", " ", part.casefold()).strip()
+        for part in (normalize_company_name(job.company), job.role, city)
+    )
+
+
+def merge_sources(
+    official: list[JobDescription], aggregated: list[JobDescription], limit: int
+) -> list[JobDescription]:
+    """Official career-page postings first (up to half), then job boards, deduplicated."""
+
+    share = max(3, limit // 2) if aggregated else limit
+    ordered = official[:share] + aggregated + official[share:]
+    seen: set[str] = set()
+    merged: list[JobDescription] = []
+    for job in ordered:
+        key = dedupe_key(job)
+        if key in seen or job.id in {j.id for j in merged}:
+            continue
+        seen.add(key)
+        merged.append(job)
+    return merged[:limit]
 
 
 # --- storage -------------------------------------------------------------------------
@@ -210,9 +242,13 @@ class LiveJobService:
         settings: Settings,
         store: LiveJobStore,
         client: JSearchClient | None = None,
+        boards: CompanyBoards | None = None,
     ) -> None:
         self.settings = settings
         self.store = store
+        if boards is None and settings.has_company_boards:
+            boards = CompanyBoards(settings)
+        self.boards = boards
         if client is None and settings.has_live_jobs:
             client = JSearchClient(
                 settings.jsearch_api_key or "",
@@ -225,7 +261,7 @@ class LiveJobService:
 
     @property
     def live_enabled(self) -> bool:
-        return self.client is not None
+        return self.client is not None or self.boards is not None
 
     async def get(self, jd_id: str) -> JobDescription | None:
         job = catalog.get_job(jd_id)
@@ -239,7 +275,7 @@ class LiveJobService:
         query = request.text.strip()
         if request.location:
             query = f"{query} in {request.location.strip()}"
-        if self.client is None:
+        if not self.live_enabled:
             return self._snapshot(request, query, "Live job search is not configured.")
 
         key = self._cache_key(request, query)
@@ -247,29 +283,86 @@ class LiveJobService:
         if cached is not None:
             jobs = [job for jd_id in cached["ids"] if (job := await self.store.get(jd_id))]
             if jobs:
-                return self._result("live", jobs, query, cached=True, skipped=cached["skipped"])
+                return self._result(
+                    "live", jobs, query, cached=True, skipped=cached["skipped"],
+                    sources=cached.get("sources", {}), note=cached.get("note"),
+                )  # fmt: skip
 
-        try:
-            raw = await self.client.search(request, query)
-        except JobSearchError as exc:
-            logger.warning("job_search.live_failed reason=%s", exc.reason)
-            return self._snapshot(request, query, f"Live search failed: {exc.reason}.")
+        if self._profiles is None:
+            self._profiles = family_profiles()
+        board_jobs, board_failed, api_jobs, skipped, api_error = await self._fetch(request, query)
 
-        jobs, skipped = self._normalize(raw, request)
-        jobs = jobs[: request.limit]
-        if not jobs:
-            return self._snapshot(
-                request, query, "Live search found no postings with analyzable requirements."
+        notes = []
+        if api_error and board_jobs:
+            notes.append(
+                f"Job-board search failed ({api_error}); showing company career pages only."
             )
+        if board_failed and len(board_failed) == len(self.boards.directory if self.boards else []):
+            notes.append("Company career pages could not be reached.")
+        jobs = merge_sources(board_jobs, api_jobs, request.limit)
+        if not jobs:
+            reason = (
+                f"Live search failed: {api_error}."
+                if api_error
+                else "Live search found no postings with analyzable requirements."
+            )
+            return self._snapshot(request, query, reason)
+
+        sources = {
+            name: count
+            for name, count in (
+                ("company_pages", sum(job.source == "company" for job in jobs)),
+                ("job_boards", sum(job.source == "live" for job in jobs)),
+            )
+            if count
+        }
+        note = " ".join(notes) or None
         await self.store.put_many(jobs, timedelta(days=self.settings.live_job_retention_days))
         if self.settings.job_search_cache_hours:
             await self.store.put_query(
                 key,
-                {"ids": [job.id for job in jobs], "skipped": skipped},
+                {
+                    "ids": [job.id for job in jobs],
+                    "skipped": skipped,
+                    "sources": sources,
+                    "note": note,
+                },
                 timedelta(hours=self.settings.job_search_cache_hours),
             )
-        logger.info("job_search.live ok results=%s skipped=%s", len(jobs), skipped)
-        return self._result("live", jobs, query, skipped=skipped)
+        logger.info(
+            "job_search.live ok results=%s sources=%s skipped=%s", len(jobs), sources, skipped
+        )
+        return self._result("live", jobs, query, skipped=skipped, sources=sources, note=note)
+
+    async def _fetch(
+        self, request: JobSearchRequest, query: str
+    ) -> tuple[list[JobDescription], list[str], list[JobDescription], int, str | None]:
+        """Both sources concurrently; one failing never hides the other."""
+
+        async def from_api() -> tuple[list[JobDescription], int, str | None]:
+            if self.client is None:
+                return [], 0, None
+            try:
+                raw = await self.client.search(request, query)
+            except JobSearchError as exc:
+                logger.warning("job_search.live_failed reason=%s", exc.reason)
+                return [], 0, exc.reason
+            jobs, skipped = self._normalize(raw, request)
+            return jobs, skipped, None
+
+        async def from_boards() -> tuple[list[JobDescription], list[str]]:
+            if self.boards is None:
+                return [], []
+            try:
+                return await self.boards.search(request, self._profiles)
+            except Exception:
+                logger.exception("company_boards.search failed")
+                return [], ["all"]
+
+        (api_jobs, skipped, api_error), (board_jobs, failed) = await asyncio.gather(
+            from_api(), from_boards()
+        )
+        return board_jobs, failed, api_jobs, skipped, api_error
 
     async def search_jobs_for_family(
         self, request: JobSearchRequest
@@ -341,6 +434,7 @@ class LiveJobService:
         material = json.dumps(
             {
                 "q": query.casefold(),
+                "boards": self.boards is not None,
                 "country": self.settings.jsearch_country,
                 "date": request.date_posted,
                 "remote": request.remote_only,

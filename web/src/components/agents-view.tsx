@@ -398,7 +398,7 @@ function Results({
 
 function FitCard({ fit, onOpen }: { fit: JobFitReport; onOpen: () => void }) {
   const { job, ats, match, review } = fit;
-  const applyUrl = job.apply_url || job.source_url;
+  const applyUrl = job.apply_url || job.source_url || undefined;
   const missing = review?.missing_requirements.slice(0, 3) ?? [];
   return (
     <Card className="flex flex-col border-white/[0.07] bg-card/60 p-5">

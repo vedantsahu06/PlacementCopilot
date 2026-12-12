@@ -125,5 +125,5 @@ def job_summary(entry: JobDescription) -> JobSummary:
         apply_url=entry.apply_url,
         publisher=entry.publisher,
         posted_at=entry.posted_at,
-        excerpt=make_excerpt(entry.raw_text) if entry.source == "live" else None,
+        excerpt=make_excerpt(entry.raw_text) if entry.source != "corpus" else None,
     )

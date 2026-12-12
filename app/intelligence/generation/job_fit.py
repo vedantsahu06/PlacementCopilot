@@ -15,7 +15,13 @@ import re
 from app.intelligence.generation.llm import StructuredLLM, untrusted
 from app.schemas.ats import ATSReport
 from app.schemas.jd import JobDescription
-from app.schemas.jobs import JobFitReview, JobFitReviewDraft, MissingRequirement, SemanticMatch
+from app.schemas.jobs import (
+    CompanyProfile,
+    JobFitReview,
+    JobFitReviewDraft,
+    MissingRequirement,
+    SemanticMatch,
+)
 from app.schemas.match import MatchReport
 
 _WORD = re.compile(r"[a-z0-9+#.]+")
@@ -32,7 +38,10 @@ _SYSTEM = (
     "quoting the exact supporting resume text; (2) important posting requirements the "
     "resume does not show; (3) up to 6 concrete, honest improvements. Keywords to add "
     "must come from the posting and are only to be added if the candidate truly has "
-    "that experience. Never invent experience, metrics, or skills for the candidate."
+    "that experience. Never invent experience, metrics, or skills for the candidate. "
+    "When company context is given (skills the company asks for across its other open "
+    "roles, computed from its career page), use it to prioritise advice, but every "
+    "requirement you list must still come from this posting."
 )
 
 
@@ -90,6 +99,17 @@ def check_review(draft: JobFitReviewDraft, resume_text: str, posting_text: str) 
     )
 
 
+def _company_context(company: CompanyProfile) -> str:
+    skills = ", ".join(
+        f"{s.name} ({s.share:.0%} of roles; candidate {'has' if s.you_have else 'lacks'} it)"
+        for s in company.skills
+    )
+    return (
+        f"Company context (computed from {company.analyzed_roles} other open "
+        f"{company.company} roles in this field): {skills or 'no recurring skills'}"
+    )
+
+
 async def review_job_fit(
     llm: StructuredLLM,
     *,
@@ -97,6 +117,7 @@ async def review_job_fit(
     job: JobDescription,
     ats: ATSReport,
     match: MatchReport,
+    company: CompanyProfile | None = None,
 ) -> JobFitReview:
     scores = (
         f"Deterministic ATS-style score: {ats.total_score:.1f}/100\n"
@@ -108,6 +129,7 @@ async def review_job_fit(
         [
             f"Role: {job.role} at {job.company} ({job.location})",
             scores,
+            *([_company_context(company)] if company else []),
             untrusted("job_posting", job.raw_text, limit=8000),
             untrusted("resume", resume_text, limit=8000),
         ]
