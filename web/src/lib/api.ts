@@ -202,6 +202,11 @@ export interface JobSummary {
   preferred_skills: string[];
   min_years_experience: number | null;
   education_level: string | null;
+  source?: "corpus" | "live";
+  apply_url?: string | null;
+  publisher?: string | null;
+  posted_at?: string | null;
+  excerpt?: string | null;
 }
 
 export interface SkillDemand {
@@ -404,9 +409,320 @@ export function scoreMatch(payload: { resume_id: string; jd_id: string }) {
   });
 }
 
+// --- live jobs and job fit -------------------------------------------------------
+
+export type DatePosted = "today" | "3days" | "week" | "month" | "all";
+
+export interface JobSearchRequest {
+  text: string;
+  location?: string;
+  role_family?: RoleFamily;
+  seniority?: Seniority;
+  remote_only?: boolean;
+  date_posted?: DatePosted;
+  limit?: number;
+}
+
+export interface JobSearchResult {
+  source: "live" | "corpus";
+  jobs: JobSummary[];
+  query: string;
+  cached: boolean;
+  fallback_reason: string | null;
+  skipped: number;
+}
+
+export interface JobFitReview {
+  fit_summary: string;
+  semantic_matches: { requirement: string; resume_evidence: string; note: string | null }[];
+  missing_requirements: {
+    requirement: string;
+    importance: "must_have" | "nice_to_have";
+    suggestion: string | null;
+  }[];
+  advice: string[];
+  keywords_to_add_if_true: string[];
+  dropped_items: number;
+}
+
+export interface JobFitReport {
+  fit_id: string | null;
+  resume_id: string;
+  job: JobSummary;
+  ats: ATSReport;
+  match: MatchReport;
+  review: JobFitReview | null;
+  review_unavailable_reason: string | null;
+  generated_at: string;
+}
+
+function postJson<T>(path: string, payload: unknown) {
+  return request<T>(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function searchJobs(payload: JobSearchRequest) {
+  return postJson<JobSearchResult>("/api/jobs/search", payload);
+}
+
+export function jobFit(payload: { resume_id: string; jd_id: string; include_review?: boolean }) {
+  return postJson<JobFitReport>("/api/jobs/fit", payload);
+}
+
+// --- roadmap -------------------------------------------------------------------------
+
+export type RoadmapStatus = "draft" | "accepted" | "superseded";
+
+export interface RoadmapItem {
+  skill_id: string;
+  name: string;
+  order: number;
+  start_week: number;
+  end_week: number;
+  hours: number;
+  reason: string;
+  builds_on: string[];
+  objectives: string[];
+  topics: string[];
+  practice_tasks: string[];
+  mini_project: { title: string; description: string; deliverables: string[] } | null;
+  completion_criteria: string[];
+}
+
+export interface Roadmap {
+  roadmap_id: string | null;
+  resume_id: string;
+  skill_gap_id: string | null;
+  role_family: RoleFamily;
+  seniority: Seniority | null;
+  weeks: number;
+  hours_per_week: number;
+  summary: string;
+  items: RoadmapItem[];
+  milestones: { week: number; title: string; skill_ids: string[] }[];
+  deferred_skill_ids: string[];
+  soft_skill_ids: string[];
+  status: RoadmapStatus;
+  version: number;
+  generated_at: string;
+}
+
+export function createRoadmap(payload: {
+  resume_id: string;
+  role_family: RoleFamily;
+  seniority?: Seniority;
+  weeks: number;
+  hours_per_week: number;
+}) {
+  return postJson<Roadmap>("/api/roadmaps", payload);
+}
+
+export function setRoadmapStatus(roadmapId: string, status: RoadmapStatus) {
+  return postJson<Roadmap>(`/api/roadmaps/${encodeURIComponent(roadmapId)}/status`, { status });
+}
+
+// --- interview -----------------------------------------------------------------------
+
+export interface InterviewQuestion {
+  question_id: string;
+  question: string;
+  category: string;
+  difficulty: "easy" | "medium" | "hard";
+  skill_ids: string[];
+  project_name: string | null;
+  why_relevant: string;
+  expected_concepts: string[];
+  answer_guidance: string | null;
+}
+
+export interface AnswerEvaluation {
+  question_id: string;
+  answer: string;
+  score: number;
+  rubric: { correctness: number; completeness: number; clarity: number; problem_solving: number };
+  strengths: string[];
+  missing_concepts: string[];
+  improvements: string[];
+  follow_up_question: string | null;
+}
+
+export interface InterviewSession {
+  session_id: string | null;
+  resume_id: string;
+  role_family: RoleFamily;
+  seniority: Seniority | null;
+  questions: InterviewQuestion[];
+  evaluations: AnswerEvaluation[];
+}
+
+export function startInterview(payload: {
+  resume_id: string;
+  role_family: RoleFamily;
+  seniority?: Seniority;
+  count?: number;
+}) {
+  return postJson<InterviewSession>("/api/interviews", payload);
+}
+
+export function answerInterview(sessionId: string, questionId: string, answer: string) {
+  return postJson<{ evaluation: AnswerEvaluation; session: InterviewSession }>(
+    `/api/interviews/${encodeURIComponent(sessionId)}/answers`,
+    { question_id: questionId, answer },
+  );
+}
+
+// --- copilot -------------------------------------------------------------------------
+
+export interface PendingApproval {
+  interrupt_id: string;
+  tool: string;
+  args: Record<string, unknown>;
+  description: string;
+}
+
+export interface CopilotTurn {
+  thread_id: string;
+  status: "completed" | "awaiting_approval" | "failed";
+  message: string;
+  trace: { tool: string; specialist_steps: string[] }[];
+  artifacts: Record<string, unknown>;
+  pending_approvals: PendingApproval[];
+  notices: string[];
+  mode: string;
+}
+
+export function copilotChat(payload: { message: string; thread_id?: string; resume_id?: string }) {
+  return postJson<CopilotTurn>("/api/copilot/chat", payload);
+}
+
+export function copilotDecide(
+  threadId: string,
+  decisions: { interrupt_id: string; decision: "approve" | "reject"; message?: string }[],
+) {
+  return postJson<CopilotTurn>(`/api/copilot/threads/${encodeURIComponent(threadId)}/decisions`, {
+    decisions,
+  });
+}
+
+export interface CopilotHistory {
+  thread_id: string;
+  resume_id: string | null;
+  messages: { role: "user" | "assistant"; content: string }[];
+  pending_approvals: PendingApproval[];
+}
+
+export function getCopilotHistory(threadId: string) {
+  return request<CopilotHistory>(`/api/copilot/threads/${encodeURIComponent(threadId)}`);
+}
+
 export function readableError(error: unknown): string | null {
   if (!error) {
     return null;
   }
   return error instanceof Error ? error.message : "Something went wrong.";
+}
+
+// --- career agents run ----------------------------------------------------------------
+
+export type AgentName =
+  | "resume_agent"
+  | "job_market_agent"
+  | "ats_agent"
+  | "learning_agent"
+  | "interview_agent";
+export type StepStatus = "running" | "done" | "skipped" | "error";
+
+export interface AgentRunRequest {
+  resume_id: string;
+  role_family?: RoleFamily;
+  seniority?: Seniority;
+  query?: string;
+  location?: string;
+  remote_only?: boolean;
+  fit_count?: number;
+  weeks?: number;
+  hours_per_week?: number;
+  interview_questions?: number;
+}
+
+export interface AgentStep {
+  type: "step";
+  step: string;
+  agent: AgentName;
+  status: StepStatus;
+  message: string;
+  data: { reasons?: string[]; source?: string } | null;
+}
+
+export interface CareerProfile {
+  role_family: RoleFamily;
+  seniority: Seniority;
+  experience_years: number;
+  location: string | null;
+  query: string;
+  reasons: string[];
+}
+
+export interface SkillGapSkill {
+  skill_id: string;
+  name: string;
+  status: "matched" | "adjacent" | "missing";
+  priority: number;
+  required_share: number;
+}
+
+export interface SkillGapReport {
+  report_id: string | null;
+  role_family: RoleFamily;
+  target_jd_ids: string[];
+  skills: SkillGapSkill[];
+  required_coverage: number;
+  matched: string[];
+}
+
+export interface AgentRunResult {
+  type: "result";
+  resume_id: string;
+  profile: CareerProfile | null;
+  search: JobSearchResult | null;
+  fits: JobFitReport[];
+  skill_gap: SkillGapReport | null;
+  roadmap: Roadmap | null;
+  interview: InterviewSession | null;
+  errors: Record<string, string>;
+}
+
+/** Streams NDJSON events: one per agent step, then the final result. */
+export async function runCareerAgents(
+  payload: AgentRunRequest,
+  onEvent: (event: AgentStep | AgentRunResult) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetch("/api/autopilot/runs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!response.ok || !response.body) {
+    const body = (await response.json().catch(() => null)) as ErrorBody | null;
+    throw new ApiError(errorMessage(body, response.status), response.status, body?.code);
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += value;
+    let newline = buffer.indexOf("\n");
+    while (newline >= 0) {
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      if (line) onEvent(JSON.parse(line) as AgentStep | AgentRunResult);
+      newline = buffer.indexOf("\n");
+    }
+  }
 }

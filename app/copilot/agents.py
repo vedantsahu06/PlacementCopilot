@@ -91,12 +91,15 @@ SPECIALISTS: dict[str, tuple[str, str, list[BaseTool]]] = {
         RESUME_TOOLS,
     ),
     "job_market_agent": (
-        "Job-market specialist. Searches real postings, summarizes what a role family "
-        "demands in general, and matches the resume against one specific posting. Not for "
-        "the user's own missing skills (that is learning_agent).",
-        "You are the job-market specialist. Use search_jobs and role_insights to answer "
-        "questions about roles and requirements, and match_job for a specific posting. "
-        "Keep postings separate: never merge different companies' requirements into one.",
+        "Job-market specialist. Searches current job postings on the web, summarizes what "
+        "a role family demands in general, and runs an ATS check of the resume against one "
+        "specific posting. Not for the user's own missing skills (that is learning_agent).",
+        "You are the job-market specialist. Use search_jobs to find current postings "
+        "(include location when the user gives one), role_insights for general demand, "
+        "and match_job for an ATS check against one posting by jd_id. If search_jobs "
+        "returns source 'corpus', say the results are from a saved snapshot, not live. "
+        "Always list each posting's jd_id and apply link. Keep postings separate: never "
+        "merge different companies' requirements into one.",
         MARKET_TOOLS,
     ),
     "learning_agent": (
@@ -127,7 +130,8 @@ early-career engineers prepare for placements.
 
 You coordinate specialists, each available as a tool:
 - resume_agent: resume review, ATS-style score, feedback, draft bullet rewrites.
-- job_market_agent: job search, what a role demands in general, match against one posting.
+- job_market_agent: live job search, what a role demands in general, ATS check against
+  one posting.
 - learning_agent: the user's own skill gaps, what to learn next, study plans/roadmaps.
 - interview_agent: mock interviews and answer evaluation.
 
@@ -215,6 +219,12 @@ class SpecialistResult:
     artifacts: dict[str, Any]
 
 
+# Tool notes the user must see (for example "results are from the saved snapshot").
+# They travel in artifacts so they survive specialist → supervisor → API, and the API
+# shows them regardless of whether the model mentions them.
+NOTICES = "notices"
+
+
 def collect(messages: list[Any]) -> tuple[list[str], dict[str, Any]]:
     """Tool names called and artifact IDs produced, in order."""
 
@@ -230,8 +240,12 @@ def collect(messages: list[Any]) -> tuple[list[str], dict[str, Any]]:
                 continue
             if isinstance(payload, dict):
                 for key, value in (payload.get("artifacts") or {}).items():
-                    if value:
+                    if key == NOTICES and isinstance(value, list):
+                        artifacts.setdefault(NOTICES, []).extend(value)
+                    elif value:
                         artifacts[key] = value
+                if isinstance(payload.get("user_notice"), str) and payload["user_notice"]:
+                    artifacts.setdefault(NOTICES, []).append(payload["user_notice"])
     return steps, artifacts
 
 

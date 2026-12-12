@@ -13,9 +13,11 @@ from app.api.errors import register_error_handlers
 from app.api.routes import (
     agent,
     auth,
+    autopilot,
     career,
     copilot,
     health,
+    jobs,
     progress,
     resumes,
     roles,
@@ -28,6 +30,13 @@ from app.graph.runtime import build_agent_runtime
 from app.intelligence.generation.llm import GeminiStructuredLLM
 from app.observability import RequestContextMiddleware, configure_logging
 from app.services.auth import MemoryUserStore, MongoUserStore, TokenService, UserStore
+from app.services.live_jobs import (
+    LiveJobService,
+    LiveJobStore,
+    MemoryLiveJobStore,
+    MongoLiveJobStore,
+    configure_live_jobs,
+)
 from app.services.memory import open_user_memory
 from app.services.storage import build_workspace_store
 
@@ -46,6 +55,11 @@ async def lifespan(application: FastAPI):
     await users.initialize()
     application.state.users = users
     application.state.tokens = TokenService.from_settings(settings)
+    live_store: LiveJobStore = (
+        MongoLiveJobStore.from_db() if store.backend == "mongo" else MemoryLiveJobStore()
+    )
+    await live_store.initialize()
+    configure_live_jobs(LiveJobService(settings, live_store))
     if settings.index_on_startup:
         await _ensure_jd_index(settings)
     llm = GeminiStructuredLLM() if settings.llm_enabled else None
@@ -60,7 +74,8 @@ async def lifespan(application: FastAPI):
     )
     application.state.copilot = copilot_runtime
     logger.info(
-        "Starting %s (env=%s, storage=%s, checkpoints=%s, router=%s, chroma=%s, gemini=%s)",
+        "Starting %s (env=%s, storage=%s, checkpoints=%s, router=%s, chroma=%s, gemini=%s, "
+        "live_jobs=%s)",
         settings.app_name,
         settings.environment,
         store.backend,
@@ -68,6 +83,7 @@ async def lifespan(application: FastAPI):
         runtime.router_backend,
         settings.has_chroma,
         settings.has_gemini,
+        settings.has_live_jobs,
     )
     try:
         yield
@@ -134,6 +150,8 @@ def create_app() -> FastAPI:
     application.include_router(roles.router, prefix="/api")
     application.include_router(scoring.router, prefix="/api")
     application.include_router(career.router, prefix="/api")
+    application.include_router(jobs.router, prefix="/api")
+    application.include_router(autopilot.router, prefix="/api")
     application.include_router(agent.router, prefix="/api")
     application.include_router(copilot.router, prefix="/api")
     application.include_router(progress.router, prefix="/api")

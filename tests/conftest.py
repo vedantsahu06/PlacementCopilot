@@ -8,3 +8,4 @@ os.environ.setdefault("AGENT_ROUTER", "rules")
 os.environ.setdefault("AGENT_LLM", "disabled")
 os.environ.setdefault("LANGCHAIN_TRACING_V2", "false")
 os.environ.setdefault("RETRIEVAL_MODE", "lexical")
+os.environ.setdefault("JOB_SEARCH_MODE", "snapshot")  # never spend JSearch quota in tests

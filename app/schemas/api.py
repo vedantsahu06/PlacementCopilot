@@ -1,6 +1,7 @@
 """API-facing request and response contracts for the Phase 1E workspace."""
 
 from datetime import UTC, datetime
+from typing import Literal
 
 from pydantic import Field, HttpUrl, field_validator
 
@@ -89,6 +90,11 @@ class JobSummary(SchemaModel):
     preferred_skills: list[str] = Field(default_factory=list)
     min_years_experience: float | None = Field(default=None, ge=0)
     education_level: str | None = None
+    source: Literal["corpus", "live"] = "corpus"
+    apply_url: str | None = None
+    publisher: str | None = None
+    posted_at: datetime | None = None
+    excerpt: str | None = None
 
 
 class ATSScoreRequest(SchemaModel):

@@ -23,7 +23,7 @@ from langchain_core.tools import BaseTool, tool
 from app.copilot.context import CopilotContext
 from app.schemas.career import QuestionCategory, RoadmapStatus
 from app.schemas.common import RoleFamily, Seniority
-from app.schemas.retrieval import JDQuery
+from app.schemas.jobs import JobSearchRequest
 from app.services import career, workspace
 from app.services.memory import record_finished_interview
 from app.services.workspace import WorkspaceError
@@ -200,33 +200,38 @@ async def propose_resume_improvements(
 async def search_jobs(
     query: str,
     runtime: Runtime,
+    location: str | None = None,
     role_family: RoleFamily | None = None,
     seniority: Seniority | None = None,
-    top_k: int = 5,
+    remote_only: bool = False,
+    limit: int = 5,
 ) -> dict[str, Any]:
-    """Semantic search over the curated job-description corpus. Returns individual
-    postings with company, role, seniority, required skills, and source URL."""
+    """Search current job postings on the web (live job search). Returns individual
+    postings with jd_id, company, role, location, required skills, and apply link. If
+    live search is unavailable, results come from a saved snapshot and `source` is
+    "corpus" with a `user_notice`; tell the user when that happens."""
 
-    result = career.retrieve_jds(
-        JDQuery(
-            text=query, role_family=role_family, seniority=seniority,
-            top_k=max(1, min(top_k, 10)),
+    result = await career.search_jobs(
+        JobSearchRequest(
+            text=query, location=location, role_family=role_family, seniority=seniority,
+            remote_only=remote_only, limit=max(1, min(limit, 10)),
         )
     )  # fmt: skip
     return {
-        "retriever": result.retriever.value,
+        "source": result.source,
+        "user_notice": result.fallback_reason,
         "jobs": [
             {
-                "jd_id": jd.jd_id,
-                "company": jd.company,
-                "role": jd.role,
-                "role_family": jd.role_family.value,
-                "seniority": jd.seniority.value,
-                "required_skills": jd.required_skills[:10],
-                "score": jd.score,
-                "source_url": jd.source_url,
+                "jd_id": job.id,
+                "company": job.company,
+                "role": job.role,
+                "location": job.location,
+                "work_mode": job.work_mode.value,
+                "seniority": job.seniority.value,
+                "required_skills": job.required_skills[:10],
+                "apply_url": job.apply_url or str(job.source_url),
             }
-            for jd in result.results
+            for job in result.jobs
         ],
     }
 
@@ -251,20 +256,35 @@ async def role_insights(role_family: RoleFamily, runtime: Runtime) -> dict[str, 
 @tool
 @guarded
 async def match_job(jd_id: str, runtime: Runtime) -> dict[str, Any]:
-    """Deterministic match of the active resume against one specific posting (jd_id from
-    search_jobs). Returns the 0-100 match score, matched and missing skills."""
+    """ATS check of the active resume against one specific posting (jd_id from
+    search_jobs): rule-based ATS and match scores, plus an AI review that reads the
+    actual posting (requirements met in other words, missing requirements, advice)."""
 
     ctx = _ctx(runtime)
-    resume_id = _resume_id(runtime)
-    await career.resume_for_owner(ctx.store, resume_id, ctx.owner_id)
-    report = await workspace.run_match(ctx.store, resume_id, jd_id)
+    report = await career.job_fit(
+        ctx.store, ctx.llm, owner_id=ctx.owner_id, resume_id=_resume_id(runtime), jd_id=jd_id
+    )
+    review = report.review
     return {
-        "score": report.total_score,
-        "matched_skills": report.matched_skills,
-        "missing_required_skills": report.missing_required_skills,
-        "strengths": report.strengths[:3],
-        "gaps": report.gaps[:3],
-        "artifacts": {"match_report_id": report.report_id},
+        "job": f"{report.job.role} at {report.job.company}",
+        "ats_score": report.ats.total_score,
+        "match_score": report.match.total_score,
+        "matched_skills": report.match.matched_skills,
+        "missing_required_skills": report.match.missing_required_skills,
+        "ai_review": None
+        if review is None
+        else {
+            "summary": review.fit_summary,
+            "met_in_other_words": [m.model_dump() for m in review.semantic_matches[:5]],
+            "missing": [m.model_dump() for m in review.missing_requirements[:5]],
+            "advice": review.advice,
+        },
+        "ai_review_unavailable": report.review_unavailable_reason,
+        "artifacts": {
+            "job_fit_id": report.fit_id,
+            "ats_report_id": report.ats.report_id,
+            "match_report_id": report.match.report_id,
+        },
     }
 
 

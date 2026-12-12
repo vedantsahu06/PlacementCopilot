@@ -45,6 +45,11 @@ services:
         value: enabled
       - key: COPILOT_MODE
         value: multi
+      # Live job search (RapidAPI JSearch). Without it, job search uses the saved snapshot.
+      - key: JSEARCH_API_KEY
+        sync: false
+      - key: JSEARCH_COUNTRY
+        value: in
       - key: AUTH_MODE
         value: optional
       - key: JWT_SECRET

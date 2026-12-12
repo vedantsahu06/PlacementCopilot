@@ -1,8 +1,12 @@
+import logging
+import re
 from typing import Any
 
 from pymongo import AsyncMongoClient
 
 from app.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 _client: AsyncMongoClient | None = None
 
@@ -31,7 +35,11 @@ async def ping_mongo() -> bool:
     try:
         await get_client().get_database("admin").command("ping")
         return True
-    except Exception:
+    except Exception as exc:
+        # Logged (not swallowed) so a bad URI does not silently switch STORAGE_MODE=auto
+        # to the in-memory store. Credentials are stripped from the message.
+        message = re.sub(r"//[^@/\s]+@", "//***@", str(exc))[:300]
+        logger.warning("MongoDB ping failed: %s: %s", type(exc).__name__, message)
         return False
 
 

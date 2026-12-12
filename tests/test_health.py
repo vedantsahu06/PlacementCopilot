@@ -28,5 +28,5 @@ def test_readiness_reports_provider_configuration() -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["ready"] is True
-    assert set(body["checks"]) == {"mongodb", "chroma", "gemini"}
+    assert set(body["checks"]) == {"mongodb", "chroma", "gemini", "live_jobs"}
     assert "error" not in body["checks"].values()

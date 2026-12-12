@@ -50,6 +50,8 @@ class CopilotTurn(SchemaModel):
     trace: list[TraceStep] = Field(default_factory=list)
     artifacts: dict[str, Any] = Field(default_factory=dict)
     pending_approvals: list[PendingApproval] = Field(default_factory=list)
+    # Facts the user must see even if the model omits them (e.g. non-live job results).
+    notices: list[str] = Field(default_factory=list)
     mode: str = "multi"
 
 

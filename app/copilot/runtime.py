@@ -22,6 +22,7 @@ from langgraph.types import Command
 
 from app.config import Settings
 from app.copilot.agents import (
+    NOTICES,
     SUPERVISOR_RECURSION_LIMIT,
     CopilotMode,
     ModelFactory,
@@ -234,12 +235,14 @@ class CopilotRuntime:
         else:
             status = CopilotStatus.FAILED
             final = "I couldn't finish that request. Please try again or rephrase it."
+        notices = list(dict.fromkeys(str(n) for n in artifacts.pop(NOTICES, [])))
         return CopilotTurn(
             thread_id=thread_id,
             status=status,
             message=final,
             trace=trace,
             artifacts=artifacts,
+            notices=notices,
             pending_approvals=pending,
             mode=self.mode,
         )
@@ -259,8 +262,12 @@ def _trace(messages: list[Any]) -> tuple[list[TraceStep], dict[str, Any]]:
             if not isinstance(payload, dict):
                 continue
             for key, value in (payload.get("artifacts") or {}).items():
-                if value:
+                if key == NOTICES and isinstance(value, list):
+                    artifacts.setdefault(NOTICES, []).extend(value)
+                elif value:
                     artifacts[key] = value
+            if isinstance(payload.get("user_notice"), str) and payload["user_notice"]:
+                artifacts.setdefault(NOTICES, []).append(payload["user_notice"])
             steps = payload.get("steps")
             if isinstance(steps, list):
                 for step in reversed(trace):

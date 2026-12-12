@@ -1,5 +1,6 @@
 """Workspace storage boundary: Mongo in production, memory for demos and tests."""
 
+import logging
 from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
@@ -16,6 +17,8 @@ from app.schemas.match import MatchReport
 from app.schemas.resume import ResumeParse
 
 StorageBackend = Literal["mongo", "memory"]
+
+logger = logging.getLogger(__name__)
 
 
 class WorkspaceStore(Protocol):
@@ -283,6 +286,10 @@ async def build_workspace_store(settings: Settings) -> WorkspaceStore:
             return store
         if settings.storage_mode == "mongo":
             raise RuntimeError("MongoDB is configured but unreachable")
+        logger.warning(
+            "STORAGE_MODE=auto: MongoDB is unreachable, using the in-memory store. "
+            "Data will be lost on restart."
+        )
     elif settings.storage_mode == "mongo":
         raise RuntimeError("MONGODB_URI is not configured")
 

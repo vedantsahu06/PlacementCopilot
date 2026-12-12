@@ -76,6 +76,17 @@ class Settings(BaseSettings):
     langchain_api_key: str | None = None
     langchain_project: str = "placement-copilot"
 
+    # Live job search (JSearch via RapidAPI). Without a key, job search uses the
+    # bundled 96-posting snapshot and says so in every response.
+    # live: use JSearch when a key is set. snapshot: never call it (tests, offline demos).
+    job_search_mode: Literal["live", "snapshot"] = "live"
+    jsearch_api_key: str | None = None
+    jsearch_base_url: str = "https://jsearch.p.rapidapi.com"
+    jsearch_search_path: str = "/search-v2"
+    jsearch_country: str = "in"
+    job_search_cache_hours: int = Field(default=24, ge=0, le=168)
+    live_job_retention_days: int = Field(default=30, ge=1, le=365)
+
     # optional: anonymous use allowed, signed-in users get isolation and memory.
     # required: every /api route except health, auth, and the public catalog needs a token.
     auth_mode: Literal["optional", "required"] = "optional"
@@ -101,6 +112,10 @@ class Settings(BaseSettings):
     @property
     def has_chroma(self) -> bool:
         return self.chroma_mode == "local" or self.has_chroma_cloud
+
+    @property
+    def has_live_jobs(self) -> bool:
+        return self.job_search_mode == "live" and bool(self.jsearch_api_key)
 
     @property
     def has_gemini(self) -> bool:

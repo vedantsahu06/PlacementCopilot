@@ -1,21 +1,31 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   ArrowUpRight,
+  Bot,
+  Briefcase,
   Check,
   Compass,
   Database,
   FileCheck2,
   Github,
   LockKeyhole,
+  Map as MapIcon,
+  MessagesSquare,
   Route,
   ShieldCheck,
+  Sparkles,
   Target,
   Upload,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
+import { AgentsView } from "@/components/agents-view";
 import { AtsView, type AtsTarget } from "@/components/ats-view";
+import { CopilotView } from "@/components/copilot-view";
+import { InterviewView } from "@/components/interview-view";
+import { JobsView } from "@/components/jobs-view";
+import { RoadmapView } from "@/components/roadmap-view";
 import { InsightsView } from "@/components/insights-view";
 import { MatchView } from "@/components/match-view";
 import { ReviewView } from "@/components/review-view";
@@ -28,6 +38,7 @@ import {
   getResume,
   getRoles,
   readableError,
+  runCareerAgents,
   scoreAts,
   scoreMatch,
   uploadResume,
@@ -38,18 +49,34 @@ import {
   type ResumeCorrections,
   type RoleFamily,
 } from "@/lib/api";
+import { emptyRun, type AgentRunOptions, type AgentRunState } from "@/lib/agent-run";
 import { cn } from "@/lib/utils";
 
 const RESUME_KEY = "placement-copilot.resume-id";
 
-type StepId = "upload" | "review" | "ats" | "insights" | "match";
+type StepId =
+  | "upload"
+  | "agents"
+  | "review"
+  | "jobs"
+  | "ats"
+  | "insights"
+  | "match"
+  | "roadmap"
+  | "interview"
+  | "copilot";
 
 const steps: { id: StepId; label: string; short: string; icon: typeof Upload }[] = [
   { id: "upload", label: "Upload resume", short: "Upload", icon: Upload },
+  { id: "agents", label: "Career agents", short: "Agents", icon: Sparkles },
+  { id: "jobs", label: "Live jobs + ATS", short: "Jobs", icon: Briefcase },
+  { id: "roadmap", label: "Roadmap", short: "Plan", icon: MapIcon },
+  { id: "interview", label: "Mock interview", short: "Interview", icon: MessagesSquare },
+  { id: "copilot", label: "Copilot", short: "Copilot", icon: Bot },
   { id: "review", label: "Review parse", short: "Review", icon: FileCheck2 },
-  { id: "ats", label: "ATS report", short: "ATS", icon: ShieldCheck },
+  { id: "ats", label: "Role ATS", short: "ATS", icon: ShieldCheck },
   { id: "insights", label: "Role insights", short: "Insights", icon: Compass },
-  { id: "match", label: "Job match", short: "Match", icon: Target },
+  { id: "match", label: "Saved-job match", short: "Match", icon: Target },
 ];
 
 export default function App() {
@@ -67,6 +94,39 @@ export default function App() {
   const [matchJob, setMatchJob] = useState<JobSummary | null>(null);
   const [matchReport, setMatchReport] = useState<MatchReport | null>(null);
   const [insightsFamily, setInsightsFamily] = useState<RoleFamily>("backend");
+  const [run, setRun] = useState<AgentRunState>(emptyRun);
+  const [jobsSelected, setJobsSelected] = useState<string | undefined>(undefined);
+  const runAbort = useRef<AbortController | null>(null);
+
+  function startAgents(id: string, options: AgentRunOptions = {}) {
+    runAbort.current?.abort();
+    const controller = new AbortController();
+    runAbort.current = controller;
+    setJobsSelected(undefined);
+    setRun({ ...emptyRun, running: true, startedAt: Date.now() });
+    runCareerAgents(
+      { resume_id: id, ...options },
+      (event) =>
+        setRun((prev) =>
+          event.type === "step"
+            ? { ...prev, steps: { ...prev.steps, [event.step]: event } }
+            : { ...prev, result: event },
+        ),
+      controller.signal,
+    )
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setRun((prev) => ({ ...prev, error: readableError(error) ?? "The agents run failed." }));
+      })
+      .finally(() => {
+        if (runAbort.current !== controller) return;
+        setRun((prev) => ({ ...prev, running: false, finishedAt: Date.now() }));
+      });
+  }
+
+  function updateResult(patch: Partial<NonNullable<AgentRunState["result"]>>) {
+    setRun((prev) => (prev.result ? { ...prev, result: { ...prev.result, ...patch } } : prev));
+  }
 
   const ready = useQuery({
     queryKey: ["ready"],
@@ -95,8 +155,11 @@ export default function App() {
       setAtsReport(null);
       setMatchJob(null);
       setMatchReport(null);
-      setNotice(`Parsed ${result.resume.filename}. Review the fields before scoring.`);
-      setStep("review");
+      setNotice(
+        `Parsed ${result.resume.filename}. Your agents are on it; fix any parsed field in Review parse.`,
+      );
+      setStep("agents");
+      startAgents(result.resume.resume_id);
     },
   });
 
@@ -130,14 +193,19 @@ export default function App() {
 
   const stepComplete: Record<StepId, boolean> = {
     upload: Boolean(activeBundle),
+    agents: Boolean(run.result),
     review: Boolean(activeBundle && activeBundle.parse_version > 1),
     ats: Boolean(atsReport),
     insights: false,
     match: Boolean(matchReport),
+    jobs: false,
+    roadmap: false,
+    interview: false,
+    copilot: false,
   };
 
   function isLocked(id: StepId): boolean {
-    return (id === "review" || id === "ats") && !activeBundle;
+    return (id === "review" || id === "ats" || id === "agents") && !activeBundle;
   }
 
   function go(next: StepId) {
@@ -211,7 +279,7 @@ export default function App() {
                 Placement Copilot
               </span>
               <Badge variant="success" className="hidden sm:inline-flex">
-                Phase 1E
+                Multi-agent
               </Badge>
             </a>
 
@@ -311,7 +379,7 @@ export default function App() {
             ready={ready.data}
             readyLoading={ready.isPending}
             savedBundle={activeBundle}
-            onContinue={() => go("review")}
+            onContinue={() => go("agents")}
           />
         ) : null}
 
@@ -322,10 +390,61 @@ export default function App() {
             saving={patchMutation.isPending}
             error={readableError(patchMutation.error)}
             onSave={saveCorrections}
-            onContinue={() => go("ats")}
+            onContinue={() => go("agents")}
             onReplace={() => go("upload")}
           />
         ) : null}
+
+        {step === "agents" ? (
+          <AgentsView
+            bundle={activeBundle}
+            roles={roles}
+            run={run}
+            onRun={(options) => activeBundle && startAgents(activeBundle.resume.resume_id, options)}
+            onOpenJob={(fit) => {
+              setJobsSelected(fit.job.id);
+              go("jobs");
+            }}
+            onOpen={go}
+            onUpload={() => go("upload")}
+          />
+        ) : null}
+
+        {step === "jobs" ? (
+          <JobsView
+            key={jobsSelected ?? "jobs"}
+            bundle={activeBundle}
+            roles={roles}
+            onUpload={() => go("upload")}
+            initial={
+              run.result?.search
+                ? { search: run.result.search, fits: run.result.fits, selectedId: jobsSelected }
+                : undefined
+            }
+          />
+        ) : null}
+
+        {step === "roadmap" ? (
+          <RoadmapView
+            bundle={activeBundle}
+            roles={roles}
+            onUpload={() => go("upload")}
+            initial={run.result?.roadmap}
+            onChange={(roadmap) => updateResult({ roadmap })}
+          />
+        ) : null}
+
+        {step === "interview" ? (
+          <InterviewView
+            bundle={activeBundle}
+            roles={roles}
+            onUpload={() => go("upload")}
+            initial={run.result?.interview}
+            onChange={(interview) => updateResult({ interview })}
+          />
+        ) : null}
+
+        {step === "copilot" ? <CopilotView bundle={activeBundle} /> : null}
 
         {step === "ats" ? (
           <AtsView
@@ -372,12 +491,12 @@ export default function App() {
 
       <footer className="border-t border-white/[0.06]">
         <div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-7 text-[11px] text-zinc-500 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <p>Placement Copilot · deterministic resume intelligence</p>
+          <p>Placement Copilot · rule-based scores, AI explanations, approval before changes</p>
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 font-mono uppercase tracking-wider">
             <span>FastAPI</span>
             <span>React</span>
+            <span>LangGraph</span>
             <span>MongoDB</span>
-            <span>Phase 1E</span>
           </div>
         </div>
       </footer>

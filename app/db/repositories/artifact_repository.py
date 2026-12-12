@@ -20,6 +20,7 @@ class ArtifactKind(StrEnum):
     INTERVIEW_SESSION = "interview_session"
     RESUME_FEEDBACK = "resume_feedback"
     RESUME_IMPROVEMENT = "resume_improvement"
+    JOB_FIT = "job_fit"
 
 
 COLLECTIONS: dict[ArtifactKind, str] = {
@@ -28,6 +29,7 @@ COLLECTIONS: dict[ArtifactKind, str] = {
     ArtifactKind.INTERVIEW_SESSION: "interview_sessions",
     ArtifactKind.RESUME_FEEDBACK: "resume_feedback",
     ArtifactKind.RESUME_IMPROVEMENT: "resume_improvements",
+    ArtifactKind.JOB_FIT: "job_fits",
 }
 
 ID_PREFIX: dict[ArtifactKind, str] = {
@@ -36,6 +38,7 @@ ID_PREFIX: dict[ArtifactKind, str] = {
     ArtifactKind.INTERVIEW_SESSION: "intv",
     ArtifactKind.RESUME_FEEDBACK: "fdbk",
     ArtifactKind.RESUME_IMPROVEMENT: "impr",
+    ArtifactKind.JOB_FIT: "fit",
 }
 
 _INTERNAL = {"_id", "_kind", "_owner_id", "_resume_id", "_created_at", "_updated_at"}

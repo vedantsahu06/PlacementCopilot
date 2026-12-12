@@ -4,6 +4,7 @@ from collections import Counter
 from functools import lru_cache
 
 from app.intelligence.jd.corpus import CORPUS_PATH, load_corpus
+from app.intelligence.jd.extraction import make_excerpt
 from app.intelligence.scoring import build_role_insights
 from app.schemas.api import JobSummary, RoleSummary
 from app.schemas.common import RoleFamily, Seniority
@@ -103,10 +104,10 @@ def list_jobs(
         if entry.role_family == family and (seniority is None or entry.seniority == seniority)
     ]
     entries.sort(key=lambda entry: (_SENIORITY_ORDER[entry.seniority], entry.company))
-    return [_job_summary(entry) for entry in entries]
+    return [job_summary(entry) for entry in entries]
 
 
-def _job_summary(entry: JobDescription) -> JobSummary:
+def job_summary(entry: JobDescription) -> JobSummary:
     return JobSummary(
         id=entry.id,
         company=entry.company,
@@ -120,4 +121,9 @@ def _job_summary(entry: JobDescription) -> JobSummary:
         preferred_skills=entry.requirements.preferred_skills,
         min_years_experience=entry.requirements.min_years_experience,
         education_level=entry.requirements.education_level,
+        source=entry.source,
+        apply_url=entry.apply_url,
+        publisher=entry.publisher,
+        posted_at=entry.posted_at,
+        excerpt=make_excerpt(entry.raw_text) if entry.source == "live" else None,
     )

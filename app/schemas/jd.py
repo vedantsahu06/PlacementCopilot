@@ -1,6 +1,7 @@
 """Schemas for curated and user-submitted job descriptions."""
 
-from datetime import date
+from datetime import date, datetime
+from typing import Literal
 
 from pydantic import Field, HttpUrl, model_validator
 
@@ -34,6 +35,12 @@ class JobDescription(SchemaModel):
     requirements: JDRequirements = Field(default_factory=JDRequirements)
     notes: str | None = None
     verified: bool = False
+    # "corpus": the curated snapshot shipped with the app. "live": fetched from a job
+    # search API at runtime; role family and seniority are inferred, not curated.
+    source: Literal["corpus", "live"] = "corpus"
+    apply_url: str | None = None
+    publisher: str | None = None
+    posted_at: datetime | None = None
 
     @model_validator(mode="after")
     def skills_are_distinct_ids(self) -> "JobDescription":

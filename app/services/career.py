@@ -17,6 +17,7 @@ from app.intelligence.generation.interview import (
     evaluate_answer,
     generate_questions,
 )
+from app.intelligence.generation.job_fit import review_job_fit
 from app.intelligence.generation.llm import (
     GenerationError,
     GenerationRateLimitedError,
@@ -43,9 +44,11 @@ from app.schemas.career import (
 )
 from app.schemas.common import RoleFamily, Seniority
 from app.schemas.jd import JobDescription
+from app.schemas.jobs import JobFitReport, JobSearchRequest, JobSearchResult
 from app.schemas.retrieval import JDQuery, RetrievalResult
 from app.schemas.skill_gap import SkillGapReport
 from app.services import catalog, workspace
+from app.services.live_jobs import get_live_jobs
 from app.services.retrieval import get_jd_retriever
 from app.services.storage import WorkspaceStore
 from app.services.workspace import WorkspaceError
@@ -130,7 +133,7 @@ def retrieve_jds(query: JDQuery) -> RetrievalResult:
     return get_jd_retriever().retrieve(query)
 
 
-def resolve_targets(
+async def resolve_targets(
     *,
     role_family: RoleFamily,
     seniority: Seniority | None = None,
@@ -138,24 +141,98 @@ def resolve_targets(
     query: str | None = None,
     top_k: int = 8,
 ) -> list[JobDescription]:
-    """Explicit IDs win; otherwise retrieve by query within the family; else the family."""
+    """Explicit IDs win; then live postings for the family; then the saved snapshot."""
 
     if jd_ids:
-        jobs = [workspace.get_job_or_404(jd_id) for jd_id in dict.fromkeys(jd_ids)]
+        jobs = [await workspace.get_job_or_404(jd_id) for jd_id in dict.fromkeys(jd_ids)]
         wrong = [job.id for job in jobs if job.role_family != role_family]
         if wrong:
             raise workspace.TargetMismatchError(
                 f"Jobs {wrong} do not belong to the {role_family.value} family."
             )
         return jobs
+
+    service = get_live_jobs()
+    if service.live_enabled:
+        label = role_family.value.replace("_", " ")
+        text = query or f"{seniority.value + ' ' if seniority else ''}{label} developer"
+        jobs, result = await service.search_jobs_for_family(
+            JobSearchRequest(text=text, role_family=role_family, seniority=seniority, limit=10)
+        )
+        # Fewer than three live postings is too thin for a multi-posting gap.
+        if result.source == "live" and len(jobs) >= 3:
+            return jobs[:top_k]
+
     if query:
-        result = retrieve_jds(
+        result_c = retrieve_jds(
             JDQuery(text=query, role_family=role_family, seniority=seniority, top_k=top_k)
         )
-        jobs = [job for r in result.results if (job := catalog.get_job(r.jd_id)) is not None]
+        jobs = [job for r in result_c.results if (job := catalog.get_job(r.jd_id)) is not None]
         if jobs:
             return jobs
-    return list(workspace.select_ats_targets(role_family, seniority=seniority))
+    return list(await workspace.select_ats_targets(role_family, seniority=seniority))
+
+
+# --- job search and job fit --------------------------------------------------------
+
+
+async def search_jobs(request: JobSearchRequest) -> JobSearchResult:
+    return await get_live_jobs().search(request)
+
+
+async def job_fit(
+    store: WorkspaceStore,
+    llm: StructuredLLM | None,
+    *,
+    owner_id: str | None,
+    resume_id: str,
+    jd_id: str,
+    include_review: bool = True,
+) -> JobFitReport:
+    """Hybrid ATS for one posting: rule-based ATS + match, plus a checked LLM review.
+
+    The review is optional: without an LLM, or if generation fails, the deterministic
+    scores are still returned with ``review_unavailable_reason`` set.
+    """
+
+    bundle = await resume_for_owner(store, resume_id, owner_id)
+    job = await workspace.get_job_or_404(jd_id)
+    ats = await workspace.run_ats(store, resume_id, job.role_family, jd_id=jd_id)
+    match = await workspace.run_match(store, resume_id, jd_id)
+
+    review = None
+    reason = None
+    if not include_review:
+        reason = "Review not requested."
+    elif llm is None:
+        reason = "AI review is not configured (GEMINI_API_KEY)."
+    else:
+        try:
+            review = await review_job_fit(
+                llm, resume_text=bundle.resume.text, job=job, ats=ats, match=match
+            )
+        except GenerationError as exc:
+            reason = str(_llm_error(exc))
+            logger.warning("job_fit.review_failed error=%s", type(exc).__name__)
+
+    report = JobFitReport(
+        fit_id=new_id(ArtifactKind.JOB_FIT),
+        resume_id=resume_id,
+        job=catalog.job_summary(job),
+        ats=ats,
+        match=match,
+        review=review,
+        review_unavailable_reason=reason,
+    )
+    await _save(
+        store, ArtifactKind.JOB_FIT, report.fit_id or "", report,
+        owner_id=owner_id, resume_id=resume_id,
+    )  # fmt: skip
+    return report
+
+
+async def get_job_fit(store: WorkspaceStore, fit_id: str, owner_id: str | None) -> JobFitReport:
+    return JobFitReport.model_validate(await _load(store, ArtifactKind.JOB_FIT, fit_id, owner_id))
 
 
 # --- skill gap ---------------------------------------------------------------------
@@ -172,7 +249,7 @@ async def run_skill_gap(
     query: str | None = None,
 ) -> SkillGapReport:
     bundle = await resume_for_owner(store, resume_id, owner_id)
-    targets = resolve_targets(
+    targets = await resolve_targets(
         role_family=role_family, seniority=seniority, jd_ids=jd_ids, query=query
     )
     try:

@@ -34,6 +34,7 @@ async def ready(request: Request, deep: bool = Query(default=False)) -> JSONResp
         "mongodb": "configured" if settings.has_mongo else "not_configured",
         "chroma": "configured" if settings.has_chroma else "not_configured",
         "gemini": "configured" if settings.has_gemini else "not_configured",
+        "live_jobs": "configured" if settings.has_live_jobs else "not_configured",
     }
 
     store = getattr(request.app.state, "workspace_store", None)

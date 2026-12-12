@@ -59,7 +59,7 @@ async def test_skill_gap_with_a_retrieval_query_stays_in_the_family() -> None:
         role_family=RoleFamily.BACKEND,
         query="java spring boot microservices",
     )
-    jobs = [workspace.get_job_or_404(jd_id) for jd_id in gap.target_jd_ids]
+    jobs = [await workspace.get_job_or_404(jd_id) for jd_id in gap.target_jd_ids]
     assert all(job.role_family is RoleFamily.BACKEND for job in jobs)
 
 

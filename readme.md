@@ -14,9 +14,12 @@ and its output is validated against those facts before anything is stored.
 | Capability | How |
 |---|---|
 | Resume parsing | PDF/DOCX → structured resume with a 249-skill taxonomy (aliases, related skills). Deterministic, no LLM. |
+| Career agents (one run) | After upload, five agents run as one LangGraph graph and stream their progress: the resume agent infers role, seniority, location and main language; the job market agent searches live postings and sets aside ones above your level; the ATS agent scores every posting and has Gemini review the top 3; the learning agent computes the skill gap and a roadmap; the interview agent writes questions. The three Gemini steps run in parallel; a failed step is reported without hiding the others. `POST /api/autopilot/runs` (NDJSON stream). |
+| Live job search | Current postings from job boards via JSearch (RapidAPI), cached 24 h. Skills are extracted deterministically; role family and seniority are inferred. Falls back to the saved snapshot, clearly labelled, without a key or when the quota runs out. |
+| Hybrid ATS (job fit) | For one posting: rule-based ATS + match scores, plus a Gemini review that reads the real posting (requirements met in other words, missing requirements, advice). Every AI claim is checked against the resume and posting; unsupported ones are dropped. |
 | ATS-style score | Weighted rubric (keywords, sections, contact, impact, formatting…) per role family or posting. Deterministic. |
 | Job match | One posting vs the resume over six weighted dimensions. Deterministic. |
-| JD retrieval | 96 real postings (12 role families × seniority) embedded with Gemini into Chroma; lexical fallback. |
+| Saved snapshot | 96 real postings (12 role families × seniority) embedded with Gemini into Chroma; used for role insights and as the search fallback. |
 | Skill gap | Coverage across many postings: matched / adjacent / missing, common vs specific vs preferred-only, priority score. |
 | Resume feedback | Gemini review grounded in the ATS score and gap; unsupported claims are dropped. |
 | Bullet rewrites | Gemini drafts; a guard rejects any rewrite that adds numbers, skills, or claims not on the resume (`[X%]` placeholders allowed). Applying needs user approval. |
@@ -113,6 +116,7 @@ Key decisions:
 | Auth | `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me` |
 | Resumes | `POST /api/resumes`, `GET/PATCH /api/resumes/{id}` |
 | Scoring | `POST /api/ats/score`, `POST /api/match`, `GET /api/ats/reports/{id}`, `GET /api/match/reports/{id}` |
+| Jobs | `POST /api/jobs/search` (live), `POST /api/jobs/fit` (hybrid ATS), `GET /api/jobs/fit/{id}`, `GET /api/jobs/{jd_id}` |
 | Market | `GET /api/roles`, `GET /api/roles/{family}/jobs`, `GET /api/roles/{family}/insights`, `POST /api/jds/search` |
 | Career | `POST /api/skill-gaps`, `POST /api/roadmaps`, `POST /api/roadmaps/{id}/status`, `POST /api/feedback`, `POST /api/improvements`, `POST /api/improvements/{id}/decision`, `POST /api/interviews`, `POST /api/interviews/{id}/answers` (+ GETs) |
 | Copilot | `POST /api/copilot/chat`, `POST /api/copilot/threads/{id}/decisions`, `GET /api/copilot/threads/{id}` |
@@ -130,7 +134,8 @@ MongoDB is optional locally (`STORAGE_MODE=memory`).
 ```bash
 uv sync
 cp .env.example .env            # set GEMINI_API_KEY; JWT_SECRET for anything shared
-uv run python -m scripts.index_jds   # embed the 96 postings into data/chroma (once)
+uv run python -m scripts.index_jds   # embed the 96 saved postings into data/chroma (once)
+uv run python -m scripts.smoke_jsearch  # optional: verify live job search (JSEARCH_API_KEY)
 uv run uvicorn app.main:app --reload
 ```
 
@@ -173,6 +178,7 @@ Live checks (use real quota):
 
 | Script | Checks |
 |---|---|
+| `scripts.smoke_jsearch` | live job search with your JSearch key (1 request) |
 | `scripts.smoke_copilot` | 6-turn multi-agent conversation incl. an approval that is rejected |
 | `scripts.smoke_career` | gap → feedback → roadmap → rewrites → interview → evaluation |
 | `scripts.smoke_agent` | Phase 2 graph with Mongo checkpoints and a HITL correction |
@@ -200,8 +206,11 @@ web/                 React workspace (Phase 1 flow)
 
 ## Limitations
 
-- The React UI covers the Phase 1 flow (upload, review, ATS, insights, match). Login,
-  copilot chat, roadmap, and interview screens are API-only for now.
+- The web app runs every agent right after upload (Career agents screen) and pre-fills
+  the live jobs, roadmap and mock interview screens with the results; copilot chat is
+  for follow-up questions. Login and progress tracking are API-only for now.
+- JSearch's request/response format was implemented from third-party documentation of
+  the API; run `scripts.smoke_jsearch` once with your key to confirm it.
 - No learning-resources tool: the app cannot verify URLs, and the brief forbids inventing
   them. Roadmaps give topics, practice tasks, and projects instead of links.
 - The Gemini free tier allows about 20 requests per day per model; a full copilot session

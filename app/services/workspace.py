@@ -19,6 +19,7 @@ from app.schemas.insights import RoleInsights
 from app.schemas.jd import JobDescription
 from app.schemas.match import MatchReport
 from app.services import catalog
+from app.services.live_jobs import get_live_jobs
 from app.services.resume_corrections import ResumeCorrectionError, apply_corrections
 from app.services.storage import WorkspaceStore
 
@@ -122,20 +123,25 @@ def get_family_insights(role_family: RoleFamily, top_n: int = 10) -> RoleInsight
         raise RoleFamilyNotFoundError(str(exc)) from exc
 
 
-def get_job_or_404(jd_id: str) -> JobDescription:
-    job = catalog.get_job(jd_id)
+async def get_job_or_404(jd_id: str) -> JobDescription:
+    """A curated posting, or a live posting fetched by an earlier search."""
+
+    job = await get_live_jobs().get(jd_id)
     if job is None:
-        raise JobNotFoundError("Job description not found.")
+        raise JobNotFoundError("Job description not found. Live postings expire; search again.")
     return job
 
 
-def select_ats_targets(
+async def select_ats_targets(
     role_family: RoleFamily,
     seniority: Seniority | None = None,
     jd_id: str | None = None,
 ) -> Sequence[JobDescription]:
     if jd_id is not None:
-        job = get_job_or_404(jd_id)
+        job = await get_job_or_404(jd_id)
+        if job.source == "live":
+            # Live postings carry an inferred family; the posting itself is the target.
+            return [job]
         if job.role_family != role_family:
             raise TargetMismatchError(
                 "The selected job does not belong to the requested role family."
@@ -165,7 +171,9 @@ async def run_ats(
     jd_id: str | None = None,
 ) -> ATSReport:
     bundle = await get_resume_bundle(store, resume_id)
-    targets = select_ats_targets(role_family, seniority=seniority, jd_id=jd_id)
+    targets = await select_ats_targets(role_family, seniority=seniority, jd_id=jd_id)
+    if len(targets) == 1 and targets[0].source == "live":
+        role_family = targets[0].role_family
     report = score_ats(
         bundle.parse,
         targets,
@@ -177,7 +185,7 @@ async def run_ats(
 
 async def run_match(store: WorkspaceStore, resume_id: str, jd_id: str) -> MatchReport:
     bundle = await get_resume_bundle(store, resume_id)
-    job = get_job_or_404(jd_id)
+    job = await get_job_or_404(jd_id)
     report = score_match(bundle.parse, job, resume_id=resume_id)
     return await store.save_match(report)
 

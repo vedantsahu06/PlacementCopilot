@@ -322,3 +322,23 @@ async def test_failed_tools_tell_the_model_not_to_improvise() -> None:
     tool_message = models["supervisor"].received[1][-1].text
     assert '"error"' in tool_message
     assert "Do not produce the result yourself" in tool_message
+
+
+async def test_snapshot_fallback_notice_reaches_the_user_even_if_the_model_omits_it() -> None:
+    runtime, _, resume_id, _ = await _setup(
+        "multi",
+        {
+            "supervisor": [
+                call("job_market_agent", task="Find remote python backend jobs."),
+                say("Here are some jobs."),  # says nothing about the snapshot
+            ],
+            "job_market_agent": [call("search_jobs", query="python backend"), say("Listed.")],
+            "resume_agent": [],
+            "learning_agent": [],
+            "interview_agent": [],
+        },
+    )
+    turn = await runtime.chat(CopilotChatRequest(message="find jobs", resume_id=resume_id), OWNER)
+    assert turn.message == "Here are some jobs."
+    assert turn.notices and "saved snapshot" in turn.notices[0]
+    assert "notices" not in turn.artifacts
