@@ -3,7 +3,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://YOUR-RENDER-URL.onrender.com/api/:path*"
+      "destination": " https://placementcopilot.onrender.com/api/:path*"
     },
     {
       "source": "/(.*)",
